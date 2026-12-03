@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kōon Wallpaper Restore
+Comment=Re-applies the saved wallpaper and accent colour at login
+Exec=koon-wall --restore
+TryExec=koon-wall
+Icon=preferences-desktop-wallpaper
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=1

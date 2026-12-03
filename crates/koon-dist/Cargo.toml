@@ -1,0 +1,11 @@
+[package]
+name = "koon-dist"
+description = "Release manifest for the Kōon apps: binaries, desktop entries and tarball layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

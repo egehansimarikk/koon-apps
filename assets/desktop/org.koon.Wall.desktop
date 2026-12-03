@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Wallpapers
+GenericName=Wallpaper Settings
+Comment=Choose a wallpaper and derive the accent colour from it
+Exec=koon-wall
+TryExec=koon-wall
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=wallpaper;background;theme;accent;color;colour;palette;
+StartupNotify=true
+StartupWMClass=org.koon.Wall

@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Capture
+GenericName=Screenshot Tool
+Comment=Take screenshots and save instant-replay clips
+Exec=koon-capture
+TryExec=koon-capture
+Icon=camera-photo
+Terminal=false
+Categories=Graphics;
+Keywords=screenshot;screen;capture;record;replay;clip;
+StartupNotify=true
+StartupWMClass=org.koon.Capture
+Actions=region;fullscreen;save-replay;
+
+[Desktop Action region]
+Name=Capture Region
+Exec=koon-capture --region
+
+[Desktop Action fullscreen]
+Name=Capture Screen
+Exec=koon-capture --fullscreen
+
+[Desktop Action save-replay]
+Name=Save Replay
+Exec=koon-capture --save-replay

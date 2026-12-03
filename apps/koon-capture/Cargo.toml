@@ -1,0 +1,22 @@
+[package]
+name = "koon-capture"
+description = "Wayland screenshots and instant replay for Kōon OS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+koon-ui.workspace = true
+koon-ipc.workspace = true
+koon-sys.workspace = true
+iced.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

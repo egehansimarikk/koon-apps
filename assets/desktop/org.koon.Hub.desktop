@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Hub
+GenericName=System Updates
+Comment=Update the OS and Flatpak apps, and run maintenance tasks
+Exec=koon-hub
+TryExec=koon-hub
+Icon=system-software-update
+Terminal=false
+Categories=System;PackageManager;
+Keywords=update;upgrade;flatpak;rpm-ostree;maintenance;
+StartupNotify=true
+StartupWMClass=org.koon.Hub

@@ -1,0 +1,412 @@
+//! Async system command runners for `koon-hub`.
+//!
+//! Process execution lives in [`koon_sys`]; this module holds the hub-specific
+//! queries (update checks, recipes, gaming stack). Privileged commands are
+//! wrapped with [`elevate`] so they prompt through polkit instead of a TTY.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub use koon_sys::{CmdEvent, CommandSpec, Output, elevate, run_ok, stream_command};
+use koon_sys::{SysError, config_dir, remove_file, run, which, write_file};
+use koon_ui::LogStream;
+use tracing::debug;
+
+use crate::parsers::{
+    self, JustRecipe, OstreeStatus, parse_flatpak_updates, parse_rpm_installed, parse_rpm_ostree_status,
+    parse_rpm_ostree_status_json, parse_upgrade_check,
+};
+
+/// Justfile that ships the Kōon setup recipes.
+pub const KOON_JUSTFILE: &str = "/usr/share/ublue-os/just/60-koon.just";
+pub const STEAM_FLATPAK: &str = "com.valvesoftware.Steam";
+const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Which optional tools exist on this system (probed once at startup).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tools {
+    pub rpm_ostree: bool,
+    pub flatpak: bool,
+    pub ujust: bool,
+    pub rpm: bool,
+    pub systemctl: bool,
+}
+
+impl Tools {
+    pub fn detect() -> Self {
+        Self {
+            rpm_ostree: which("rpm-ostree").is_some(),
+            flatpak: which("flatpak").is_some(),
+            ujust: which("ujust").is_some(),
+            rpm: which("rpm").is_some(),
+            systemctl: which("systemctl").is_some(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Update checks
+// ---------------------------------------------------------------------------
+
+/// Result of checking for OS and Flatpak updates.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateCheck {
+    pub ostree: Option<Result<OstreeStatus, String>>,
+    /// `Some(true)` if an OS update is available.
+    pub os_update: Option<Result<Option<bool>, String>>,
+    pub flatpak: Option<Result<Vec<String>, String>>,
+    /// Transcript to append to the updates log.
+    pub log: Vec<(LogStream, String)>,
+}
+
+fn transcript(log: &mut Vec<(LogStream, String)>, cmd: &str, result: &Result<Output, SysError>) {
+    log.push((LogStream::Info, format!("$ {cmd}")));
+    match result {
+        Ok(out) => {
+            log.extend(
+                out.stdout
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| (LogStream::Stdout, l.to_owned())),
+            );
+            log.extend(
+                out.stderr
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| (LogStream::Stderr, l.to_owned())),
+            );
+            if !out.success() {
+                log.push((LogStream::Info, format!("exit code {}", out.code)));
+            }
+        }
+        Err(err) => log.push((LogStream::Stderr, err.to_string())),
+    }
+}
+
+/// Reads deployment status (JSON first, text fallback).
+pub async fn ostree_status() -> Result<OstreeStatus, String> {
+    let json = run_ok("rpm-ostree", &["status", "--json"], QUERY_TIMEOUT).await.map_err(|e| e.to_string())?;
+    match parse_rpm_ostree_status_json(&json) {
+        Ok(status) => Ok(status),
+        Err(err) => {
+            debug!("{err}; falling back to text status");
+            let text = run_ok("rpm-ostree", &["status"], QUERY_TIMEOUT).await.map_err(|e| e.to_string())?;
+            parse_rpm_ostree_status(&text).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Checks rpm-ostree and Flatpak for pending updates (concurrently).
+pub async fn check_updates(tools: Tools) -> UpdateCheck {
+    let mut check = UpdateCheck::default();
+
+    let ostree = async {
+        if !tools.rpm_ostree {
+            return None;
+        }
+        let status = ostree_status().await;
+        let upgrade = run("rpm-ostree", &["upgrade", "--check"], CHECK_TIMEOUT).await;
+        Some((status, upgrade))
+    };
+    let flatpak = async {
+        if !tools.flatpak {
+            return None;
+        }
+        Some(run("flatpak", &["remote-ls", "--updates", "--columns=application"], CHECK_TIMEOUT).await)
+    };
+    let (ostree, flatpak) = tokio::join!(ostree, flatpak);
+
+    if let Some((status, upgrade)) = ostree {
+        check.log.push((LogStream::Info, "$ rpm-ostree status --json".into()));
+        match &status {
+            Ok(s) => {
+                for d in &s.deployments {
+                    let marker = if d.booted {
+                        "●"
+                    } else if d.staged {
+                        "↑"
+                    } else {
+                        " "
+                    };
+                    check.log.push((
+                        LogStream::Stdout,
+                        format!("{marker} {} {}", d.version.as_deref().unwrap_or("?"), d.origin),
+                    ));
+                }
+            }
+            Err(e) => check.log.push((LogStream::Stderr, e.clone())),
+        }
+        check.ostree = Some(status);
+
+        transcript(&mut check.log, "rpm-ostree upgrade --check", &upgrade);
+        check.os_update = Some(upgrade.map_err(|e| e.to_string()).and_then(|out| {
+            let text = format!("{}\n{}", out.stdout, out.stderr);
+            match parse_upgrade_check(&text) {
+                Some(v) => Ok(Some(v)),
+                // rpm-ostree exits 77 when there is nothing new.
+                None if out.code == 77 => Ok(Some(false)),
+                None if out.success() => Ok(None),
+                None => Err(format!("rpm-ostree upgrade --check failed ({})", out.code)),
+            }
+        }));
+    }
+
+    if let Some(result) = flatpak {
+        transcript(&mut check.log, "flatpak remote-ls --updates --columns=application", &result);
+        check.flatpak = Some(result.map_err(|e| e.to_string()).and_then(|out| {
+            if out.success() {
+                Ok(parse_flatpak_updates(&out.stdout))
+            } else {
+                Err(format!("flatpak exited with {}: {}", out.code, out.stderr.trim()))
+            }
+        }));
+    }
+
+    check
+}
+
+// ---------------------------------------------------------------------------
+// Setup recipes
+// ---------------------------------------------------------------------------
+
+/// Reads and parses the Kōon justfile; `None` if it is missing.
+pub async fn koon_recipes() -> Option<Vec<JustRecipe>> {
+    let source = tokio::fs::read_to_string(KOON_JUSTFILE).await.ok()?;
+    Some(parsers::parse_just_recipes(&source))
+}
+
+// ---------------------------------------------------------------------------
+// Gaming stack
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Component {
+    GameMode,
+    MangoHud,
+    Steam,
+}
+
+impl Component {
+    pub const ALL: [Component; 3] = [Self::GameMode, Self::MangoHud, Self::Steam];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GameMode => "GameMode",
+            Self::MangoHud => "MangoHud",
+            Self::Steam => "Steam",
+        }
+    }
+
+    /// What the toggle controls.
+    pub fn toggle_description(self) -> &'static str {
+        match self {
+            Self::GameMode => "Feral GameMode daemon (enabled for this user)",
+            Self::MangoHud => "Performance overlay in all Vulkan/OpenGL games (applies after re-login)",
+            Self::Steam => "Start Steam minimised when you log in",
+        }
+    }
+
+    fn rpm_name(self) -> &'static str {
+        match self {
+            Self::GameMode => "gamemode",
+            Self::MangoHud => "mangohud",
+            Self::Steam => "steam",
+        }
+    }
+}
+
+/// How a component is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Install {
+    Missing,
+    Rpm,
+    Flatpak,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComponentStatus {
+    pub install: Install,
+    /// Toggle state (see [`Component::toggle_description`]).
+    pub enabled: bool,
+    /// Currently running (daemon active / Steam process alive).
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GamingStatus {
+    pub gamemode: ComponentStatus,
+    pub mangohud: ComponentStatus,
+    pub steam: ComponentStatus,
+}
+
+impl GamingStatus {
+    pub fn get(&self, c: Component) -> ComponentStatus {
+        match c {
+            Component::GameMode => self.gamemode,
+            Component::MangoHud => self.mangohud,
+            Component::Steam => self.steam,
+        }
+    }
+}
+
+fn mangohud_env_file() -> PathBuf {
+    config_dir().join("environment.d/90-koon-mangohud.conf")
+}
+
+fn steam_autostart_file() -> PathBuf {
+    config_dir().join("autostart/koon-steam.desktop")
+}
+
+async fn systemctl_user(args: &[&str]) -> Option<String> {
+    let mut full = vec!["--user"];
+    full.extend_from_slice(args);
+    run("systemctl", &full, QUERY_TIMEOUT).await.ok().map(|o| o.stdout.trim().to_owned())
+}
+
+/// Detects install / enabled / running state of the gaming stack.
+pub async fn gaming_status(tools: Tools) -> GamingStatus {
+    let rpm_names = ["gamemode", "mangohud", "steam"];
+    let rpm = async {
+        if !tools.rpm {
+            return Vec::new();
+        }
+        let mut args = vec!["-q", "--queryformat", "%{NAME}\n"];
+        args.extend_from_slice(&rpm_names);
+        match run("rpm", &args, QUERY_TIMEOUT).await {
+            Ok(out) => parse_rpm_installed(&out.stdout, &rpm_names),
+            Err(_) => Vec::new(),
+        }
+    };
+    let steam_flatpak = async {
+        tools.flatpak
+            && run("flatpak", &["info", STEAM_FLATPAK], QUERY_TIMEOUT).await.is_ok_and(|o| o.success())
+    };
+    let gamemode_active = async {
+        if !tools.systemctl {
+            return (false, false);
+        }
+        let (enabled, active) = tokio::join!(
+            systemctl_user(&["is-enabled", "gamemoded.service"]),
+            systemctl_user(&["is-active", "gamemoded.service"]),
+        );
+        (enabled.as_deref() == Some("enabled"), active.as_deref() == Some("active"))
+    };
+    let steam_running =
+        async { run("pgrep", &["-x", "steam"], QUERY_TIMEOUT).await.is_ok_and(|o| o.success()) };
+    let (rpm, steam_flatpak, (gm_enabled, gm_active), steam_running) =
+        tokio::join!(rpm, steam_flatpak, gamemode_active, steam_running);
+
+    let rpm_install = |c: Component| {
+        if rpm.contains(&c.rpm_name()) { Install::Rpm } else { Install::Missing }
+    };
+    let steam_install = match rpm_install(Component::Steam) {
+        Install::Rpm => Install::Rpm,
+        _ if steam_flatpak => Install::Flatpak,
+        _ if which("steam").is_some() => Install::Rpm,
+        _ => Install::Missing,
+    };
+
+    let mangohud_enabled = tokio::fs::read_to_string(mangohud_env_file())
+        .await
+        .is_ok_and(|s| s.lines().any(|l| l.trim() == "MANGOHUD=1"));
+    let steam_autostart = tokio::fs::try_exists(steam_autostart_file()).await.unwrap_or(false);
+
+    GamingStatus {
+        gamemode: ComponentStatus {
+            install: rpm_install(Component::GameMode),
+            enabled: gm_enabled || gm_active,
+            running: gm_active,
+        },
+        mangohud: ComponentStatus {
+            install: rpm_install(Component::MangoHud),
+            enabled: mangohud_enabled,
+            running: mangohud_enabled,
+        },
+        steam: ComponentStatus { install: steam_install, enabled: steam_autostart, running: steam_running },
+    }
+}
+
+/// The command that installs a missing component, if one applies here.
+///
+/// rpm-ostree layering is privileged and goes through [`elevate`].
+pub fn install_command(c: Component, tools: Tools) -> Option<CommandSpec> {
+    install_command_with(c, tools, elevate)
+}
+
+fn install_command_with(
+    c: Component,
+    tools: Tools,
+    elevate: impl Fn(CommandSpec) -> CommandSpec,
+) -> Option<CommandSpec> {
+    match c {
+        Component::Steam if tools.flatpak => Some(CommandSpec::new(
+            "flatpak",
+            &["install", "-y", "--noninteractive", "flathub", STEAM_FLATPAK],
+        )),
+        Component::GameMode | Component::MangoHud if tools.rpm_ostree => {
+            Some(elevate(CommandSpec::new("rpm-ostree", &["install", "-y", "--idempotent", c.rpm_name()])))
+        }
+        _ => None,
+    }
+}
+
+/// Applies a gaming toggle. Returns a short description of what was done.
+pub async fn set_component_enabled(c: Component, enabled: bool, install: Install) -> Result<String, String> {
+    match c {
+        Component::GameMode => {
+            let verb = if enabled { "enable" } else { "disable" };
+            run_ok("systemctl", &["--user", verb, "--now", "gamemoded.service"], QUERY_TIMEOUT)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!("GameMode daemon {verb}d"))
+        }
+        Component::MangoHud => {
+            let path = mangohud_env_file();
+            if enabled {
+                write_file(&path, "# Managed by koon-hub: enable MangoHud for all games\nMANGOHUD=1\n")
+                    .await?;
+                Ok("MangoHud overlay enabled globally — log out and back in to apply".into())
+            } else {
+                remove_file(&path).await?;
+                Ok("MangoHud global overlay disabled — log out and back in to apply".into())
+            }
+        }
+        Component::Steam => {
+            let path = steam_autostart_file();
+            if enabled {
+                let exec = match install {
+                    Install::Flatpak => format!("flatpak run {STEAM_FLATPAK} -silent"),
+                    _ => "steam -silent".to_owned(),
+                };
+                let desktop = format!(
+                    "[Desktop Entry]\nType=Application\nName=Steam (silent)\nComment=Added by koon-hub\nExec={exec}\nIcon=steam\nX-GNOME-Autostart-enabled=true\n"
+                );
+                write_file(&path, &desktop).await?;
+                Ok("Steam will start minimised at login".into())
+            } else {
+                remove_file(&path).await?;
+                Ok("Steam autostart disabled".into())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_commands_depend_on_tools() {
+        let pkexec = |spec| koon_sys::elevate_with(spec, false, true);
+        let none = Tools::default();
+        assert!(install_command_with(Component::Steam, none, pkexec).is_none());
+        let ostree = Tools { rpm_ostree: true, flatpak: true, ..none };
+        assert_eq!(
+            install_command_with(Component::GameMode, ostree, pkexec).unwrap().display(),
+            "pkexec rpm-ostree install -y --idempotent gamemode"
+        );
+        // Flatpak installs stay unprivileged (per-user/system helper handles auth).
+        assert_eq!(install_command_with(Component::Steam, ostree, pkexec).unwrap().program, "flatpak");
+    }
+}

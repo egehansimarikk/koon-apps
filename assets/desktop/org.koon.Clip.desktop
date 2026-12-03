@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Clipboard
+GenericName=Clipboard History
+Comment=Clipboard history and quick notes (Super+V)
+Exec=koon-clip
+TryExec=koon-clip
+Icon=edit-paste
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;paste;copy;history;notes;scratchpad;
+StartupNotify=true
+StartupWMClass=org.koon.Clip
+NoDisplay=true

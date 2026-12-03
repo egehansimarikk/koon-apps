@@ -1,0 +1,21 @@
+[package]
+name = "koon-perf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+koon-sys.workspace = true
+koon-ui.workspace = true
+koon-ipc.workspace = true
+iced.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+sysinfo.workspace = true
+zbus.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "koon-ui"
+description = "Shared glassmorphic theme and widgets for Kōon OS apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+koon-sys.workspace = true
+koon-ipc.workspace = true
+futures.workspace = true
+tokio = { workspace = true, features = ["time"] }
+serde_json.workspace = true
+iced.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Performance
+GenericName=Performance Settings
+Comment=Power profiles, GPU mode and live system telemetry
+Exec=koon-perf
+TryExec=koon-perf
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+Keywords=power;profile;gpu;cpu;temperature;battery;performance;
+StartupNotify=true
+StartupWMClass=org.koon.Perf

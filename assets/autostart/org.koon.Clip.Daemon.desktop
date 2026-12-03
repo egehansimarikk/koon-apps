@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kōon Clipboard History
+Comment=Records clipboard history for the Super+V popup
+Exec=koon-clip --daemon
+TryExec=koon-clip
+Icon=edit-paste
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=2

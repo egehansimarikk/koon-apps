@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Audio
+GenericName=Audio Settings
+Comment=Output devices, volume and the system-wide equalizer
+Exec=koon-audio
+TryExec=koon-audio
+Icon=audio-card
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=sound;volume;equalizer;eq;pipewire;speaker;headphones;
+StartupNotify=true
+StartupWMClass=org.koon.Audio
