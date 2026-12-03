@@ -46,6 +46,7 @@ dist: build
 	install -m644 $(DESKTOP_FILES) $(STAGE)/share/applications/
 	install -m644 $(AUTOSTART_FILES) $(STAGE)/etc/xdg/autostart/
 	install -m755 assets/dist/install.sh $(STAGE)/install.sh
+	install -m644 LICENSE $(STAGE)/LICENSE
 	tar -C $(DIST_DIR) --owner=0 --group=0 --numeric-owner --sort=name -czf $(TARBALL) $(DIST_NAME)
 	cd $(DIST_DIR) && sha256sum $(DIST_NAME).tar.gz > $(DIST_NAME).tar.gz.sha256
 	@echo "Created $(TARBALL)"

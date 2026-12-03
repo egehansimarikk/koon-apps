@@ -42,7 +42,7 @@ pub fn tarball_entries() -> Vec<String> {
         .map(|a| format!("{DIST_NAME}/bin/{}", a.binary))
         .chain(APPS.iter().map(|a| format!("{DIST_NAME}/share/applications/{}.desktop", a.app_id)))
         .chain(AUTOSTART.iter().map(|(id, _)| format!("{DIST_NAME}/etc/xdg/autostart/{id}.desktop")))
-        .chain(std::iter::once(format!("{DIST_NAME}/install.sh")))
+        .chain(["LICENSE", "install.sh"].map(|f| format!("{DIST_NAME}/{f}")))
         .collect();
     entries.sort();
     entries
@@ -221,13 +221,15 @@ mod tests {
     #[test]
     fn tarball_layout() {
         let entries = tarball_entries();
-        assert_eq!(entries.len(), APPS.len() * 2 + AUTOSTART.len() + 1);
+        assert_eq!(entries.len(), APPS.len() * 2 + AUTOSTART.len() + 2);
         assert!(entries.contains(&format!("{DIST_NAME}/bin/koon-wall")));
         assert!(entries.contains(&format!("{DIST_NAME}/share/applications/org.koon.Clip.desktop")));
         assert!(entries.contains(&format!("{DIST_NAME}/etc/xdg/autostart/org.koon.Clip.Daemon.desktop")));
         assert!(entries.contains(&format!("{DIST_NAME}/install.sh")));
+        assert!(entries.contains(&format!("{DIST_NAME}/LICENSE")));
         assert!(entries.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
         assert!(root().join("assets/dist/install.sh").is_file());
+        assert!(root().join("LICENSE").is_file());
     }
 
     #[test]
