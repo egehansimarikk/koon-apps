@@ -4,8 +4,10 @@
 //!   [`stream_command`] process execution.
 //! * [`fs`] — XDG directories and atomic file writes.
 //! * [`hidraw`] — hidraw devices (WebHID) and the udev rule that grants one.
+//! * [`nvidia`] — NVIDIA telemetry through `nvidia-smi`.
 //! * [`pci`] — read-only sysfs queries for PCI devices.
 //! * [`privilege`] — `pkexec` elevation for GUI-launched privileged commands.
+//! * [`sensors`] — temperatures and memory pressure.
 //! * [`widevine`] — where Kōon Browser finds the Widevine CDM.
 //!
 //! This crate deliberately has no GUI dependency so it can be used from
@@ -14,8 +16,10 @@
 pub mod cmd;
 pub mod fs;
 pub mod hidraw;
+pub mod nvidia;
 pub mod pci;
 pub mod privilege;
+pub mod sensors;
 pub mod widevine;
 
 pub use cmd::{

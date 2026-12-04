@@ -1,0 +1,7 @@
+{
+  "kind": "memory_pressure",
+  "ram_percent": 97,
+  "swap_percent": 94,
+  "largest": "firefox",
+  "log": "   6.2 GB  firefox\n   3.1 GB  steam"
+}

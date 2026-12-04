@@ -1,6 +1,8 @@
 //! The hub window: state, the single-job runner and the "Apps & Gaming" tab.
-//! The "System & Maintenance" tab is drawn by [`maintenance`].
+//! The "System & Maintenance" tab is drawn by [`maintenance`], the game
+//! launcher cards by [`games`].
 
+mod games;
 mod maintenance;
 
 use std::collections::VecDeque;
@@ -21,6 +23,7 @@ use crate::backend::{
     self, CmdEvent, CommandSpec, Component, GamingStatus, Install, KOON_JUSTFILE, Tools, UpdateCheck,
 };
 use crate::bootc::{self, Engine, SystemImage};
+use crate::launchers::{self, DataSizes, Launcher, Statuses};
 use crate::parsers::{JustRecipe, OstreeStatus};
 use crate::recipes::{self, RECIPES, SecureBootOutcome};
 use crate::widevine;
@@ -47,6 +50,7 @@ pub enum Confirm {
     ResetLayers,
     Recipe(usize),
     InstallWidevine,
+    UninstallLauncher(Launcher),
 }
 
 fn is_secure_boot(kind: &JobKind) -> bool {
@@ -66,6 +70,7 @@ pub enum LogTarget {
     Updates,
     Recipe(usize),
     Gaming,
+    Launchers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +81,8 @@ pub enum JobKind {
     ResetLayers,
     Recipe(usize),
     Install(Component),
+    InstallLauncher(Launcher),
+    UninstallLauncher(Launcher),
 }
 
 impl JobKind {
@@ -84,6 +91,7 @@ impl JobKind {
             Self::UpgradeOs | Self::UpdateFlatpak | Self::Rollback | Self::ResetLayers => LogTarget::Updates,
             Self::Recipe(i) => LogTarget::Recipe(*i),
             Self::Install(_) => LogTarget::Gaming,
+            Self::InstallLauncher(_) | Self::UninstallLauncher(_) => LogTarget::Launchers,
         }
     }
 }
@@ -147,6 +155,9 @@ pub enum Message {
     ClearLog(LogTarget),
     ToggleComponent(Component, bool),
     ComponentToggled(Component, Result<String, String>),
+    RefreshLaunchers,
+    LaunchersLoaded(Result<Statuses, String>),
+    LauncherDataLoaded(DataSizes),
     WidevineLoaded(Option<CdmVersion>),
     RemoveWidevine,
     /// The installed version after an install (`Some`) or removal (`None`).
@@ -196,6 +207,16 @@ pub struct App {
     gaming_busy: Option<Component>,
     gaming_log: LogBuffer,
     gaming_log_open: bool,
+
+    // Game launchers
+    /// `None` until the Apps & Gaming tab is first opened and read.
+    launchers: Option<Result<Statuses, String>>,
+    /// `None` while measuring.
+    launcher_data: Option<DataSizes>,
+    launcher_log: LogBuffer,
+    launcher_log_open: bool,
+    /// The uninstall confirmation's title, which names the app.
+    uninstall_title: String,
 
     // Widevine for Kōon Browser
     /// `None` while checking; then the installed version, if any.
@@ -249,6 +270,11 @@ impl App {
             gaming_busy: None,
             gaming_log: LogBuffer::default(),
             gaming_log_open: false,
+            launchers: None,
+            launcher_data: None,
+            launcher_log: LogBuffer::default(),
+            launcher_log_open: false,
+            uninstall_title: String::new(),
             widevine: None,
             widevine_busy: false,
             widevine_error: None,
@@ -289,6 +315,7 @@ impl App {
         match target {
             LogTarget::Updates => (&mut self.updates_log, &mut self.updates_log_open),
             LogTarget::Gaming => (&mut self.gaming_log, &mut self.gaming_log_open),
+            LogTarget::Launchers => (&mut self.launcher_log, &mut self.launcher_log_open),
             LogTarget::Recipe(i) => {
                 let card = &mut self.recipes[i];
                 (&mut card.log, &mut card.log_open)
@@ -300,7 +327,12 @@ impl App {
         match kind {
             JobKind::UpdateFlatpak => self.flatpak_state = state,
             JobKind::Recipe(i) => self.recipes[*i].state = state,
-            JobKind::UpgradeOs | JobKind::Rollback | JobKind::ResetLayers | JobKind::Install(_) => {}
+            JobKind::UpgradeOs
+            | JobKind::Rollback
+            | JobKind::ResetLayers
+            | JobKind::Install(_)
+            | JobKind::InstallLauncher(_)
+            | JobKind::UninstallLauncher(_) => {}
         }
     }
 
@@ -367,6 +399,8 @@ impl App {
             JobKind::ResetLayers => Failure::LayerResetFailed,
             JobKind::Recipe(i) => Failure::RecipeFailed { recipe: RECIPES[*i].name.to_owned() },
             JobKind::Install(c) => Failure::InstallFailed { component: c.label().to_owned() },
+            JobKind::InstallLauncher(l) => Failure::InstallFailed { component: l.label().to_owned() },
+            JobKind::UninstallLauncher(l) => Failure::UninstallFailed { component: l.label().to_owned() },
         };
         let log = self.job_output.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
         let payload = Payload { failure, exit_code: Some(code), log };
@@ -450,6 +484,19 @@ impl App {
             }
             Message::SelectTab(tab) => {
                 self.tab = tab;
+                // Measuring app data takes a while, so only when it is shown.
+                if tab == Tab::Apps && self.launchers.is_none() {
+                    return self.load_launchers();
+                }
+                Task::none()
+            }
+            Message::RefreshLaunchers => self.load_launchers(),
+            Message::LaunchersLoaded(statuses) => {
+                self.launchers = Some(statuses);
+                Task::none()
+            }
+            Message::LauncherDataLoaded(sizes) => {
+                self.launcher_data = Some(sizes);
                 Task::none()
             }
             Message::StageUpdate => {
@@ -463,6 +510,10 @@ impl App {
             }
             Message::Ask(confirm) => {
                 if self.job.is_none() {
+                    if let Confirm::UninstallLauncher(l) = confirm {
+                        self.uninstall_title =
+                            self.lang.tf("hub.launchers.uninstall_title", &[("name", l.label())]);
+                    }
                     self.confirm = Some(confirm);
                 }
                 Task::none()
@@ -475,6 +526,7 @@ impl App {
                 Some(Confirm::Rollback) => self.start(JobKind::Rollback),
                 Some(Confirm::ResetLayers) => self.start(JobKind::ResetLayers),
                 Some(Confirm::Recipe(i)) => self.start(JobKind::Recipe(i)),
+                Some(Confirm::UninstallLauncher(l)) => self.start(JobKind::UninstallLauncher(l)),
                 Some(Confirm::InstallWidevine) => {
                     if self.widevine_busy {
                         return Task::none();
@@ -609,7 +661,20 @@ impl App {
                 card.available.is_ok().then(|| RECIPES[*i].command())
             }
             JobKind::Install(c) => backend::install_command(*c, self.tools),
+            JobKind::InstallLauncher(l) => self.tools.flatpak.then(|| l.install_command()),
+            JobKind::UninstallLauncher(l) => {
+                let status = &self.launchers.as_ref()?.as_ref().ok()?[l.index()];
+                status.installations.first().filter(|_| self.tools.flatpak).map(|i| l.uninstall_command(i))
+            }
         }
+    }
+
+    fn load_launchers(&mut self) -> Task<Message> {
+        self.launcher_data = None;
+        Task::batch([
+            Task::perform(launchers::statuses(self.tools.flatpak), Message::LaunchersLoaded),
+            Task::perform(launchers::data_sizes(), Message::LauncherDataLoaded),
+        ])
     }
 
     fn finish_job(&mut self, kind: &JobKind, code: i32) -> Task<Message> {
@@ -647,11 +712,17 @@ impl App {
                     let text = self.lang.t("hub.main.layered_packages_removed_reboot_to");
                     self.notice = Some((BadgeKind::Warn, text.to_owned()));
                 }
-                JobKind::Install(c) if *c != Component::Steam => {
+                JobKind::Install(c) => {
                     self.notice = Some((
                         BadgeKind::Warn,
                         self.lang.tf("hub.main.component_layered_reboot", &[("name", c.label())]),
                     ));
+                }
+                // Its login entry would now start nothing.
+                JobKind::UninstallLauncher(Launcher::Steam) => {
+                    tasks.push(Task::perform(backend::remove_flatpak_steam_autostart(), |()| {
+                        Message::RefreshGaming
+                    }));
                 }
                 _ => {}
             }
@@ -659,8 +730,13 @@ impl App {
 
         tasks.push(self.start_next());
         if self.job.is_none() {
-            if matches!(kind, JobKind::Recipe(_) | JobKind::Install(_)) {
+            let launcher = matches!(kind, JobKind::InstallLauncher(_) | JobKind::UninstallLauncher(_));
+            if launcher || matches!(kind, JobKind::Recipe(_) | JobKind::Install(_)) {
                 tasks.push(Task::done(Message::RefreshGaming));
+                // Recipes install launchers too.
+                if self.launchers.is_some() {
+                    tasks.push(Task::done(Message::RefreshLaunchers));
+                }
             }
             tasks.push(Task::done(Message::CheckUpdates));
         }
@@ -730,7 +806,11 @@ impl App {
         }
         page = match self.tab {
             Tab::Maintenance => self.maintenance_tab(page),
-            Tab::Apps => page.push(self.apps_card()).push(self.widevine_card()).push(self.gaming_card()),
+            Tab::Apps => page
+                .push(self.apps_card())
+                .push(self.launchers_card())
+                .push(self.gaming_card())
+                .push(self.widevine_card()),
         };
 
         let base = scrollable(container(page).padding(spacing::XL).width(Length::Fill))
@@ -762,6 +842,11 @@ impl App {
                 lang.t("hub.main.install_widevine"),
                 lang.t("hub.main.widevine_is_closed_source_module"),
                 lang.t("hub.main.download_and_install"),
+            ),
+            Confirm::UninstallLauncher(_) => (
+                self.uninstall_title.as_str(),
+                lang.t("hub.launchers.uninstall_message"),
+                lang.t("hub.launchers.uninstall"),
             ),
         };
         confirm_card(
@@ -949,8 +1034,12 @@ impl App {
 
             let mut extras: Vec<Element<'_, Message>> = Vec::new();
             match s.install {
+                // Steam is installed from its card under Game Launchers.
+                Install::Missing if c == Component::Steam => {
+                    extras.push(status_badge(BadgeKind::Idle, lang.t("hub.main.not_installed")));
+                }
                 // Layering onto a bootc image would stop its updates.
-                Install::Missing if self.tools.bootc && c != Component::Steam => {
+                Install::Missing if self.tools.bootc => {
                     extras.push(status_badge(BadgeKind::Idle, lang.t("hub.main.not_in_system_image")));
                 }
                 Install::Missing => {
@@ -1033,7 +1122,7 @@ fn unix_now() -> u64 {
 mod tests {
     use super::*;
     use crate::bootc::Image;
-    use crate::test_support::{assert_shows, click, snapshot};
+    use crate::test_support::{assert_shows, click, shows, snapshot};
     use iced::Size;
 
     /// A hub on a simulated bootc system with no job running.
@@ -1166,11 +1255,7 @@ mod tests {
         });
         assert_shows(app.view(), size, "Built-in");
         assert_shows(app.view(), size, "Not in system image");
-        assert!(
-            iced_test::simulator::Simulator::with_size(Default::default(), size, app.view())
-                .find("Install")
-                .is_err()
-        );
+        assert!(!shows(app.view(), size, "Install"));
         snapshot(app.view(), size, &app.theme(), "hub-gaming-builtin");
         let _ = app.update(Message::Start(JobKind::Install(Component::MangoHud)));
         assert_eq!(running(&app), None);

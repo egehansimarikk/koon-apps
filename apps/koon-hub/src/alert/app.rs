@@ -35,6 +35,7 @@ pub enum Message {
     /// The cleanup's exit code and the filesystem afterwards.
     SpaceMeasured(i32, Option<Filesystem>),
     Opened(Result<(), String>),
+    PerformanceOpened(Result<(), String>),
     ToggleDetails,
     CopyLog,
     Reboot,
@@ -150,6 +151,7 @@ impl App {
     /// simulates it.
     fn missing_tool(&self, action: Action) -> Option<&'static str> {
         let (tool, present) = match action {
+            Action::PowerSaver => ("powerprofilesctl", self.tools.powerprofilesctl),
             Action::EnrollKey => ("ujust", self.tools.ujust),
             Action::RebuildDriver => ("akmods", self.tools.akmods),
             _ => return None,
@@ -162,6 +164,32 @@ impl App {
             return None;
         }
         self.payload.failure.command(action, self.engine(), backend::elevate)
+    }
+
+    /// The failure's actions that make sense here: editions without
+    /// `koon-perf` or power profiles do not show their buttons.
+    fn actions(&self) -> Vec<Action> {
+        let mut actions = self.payload.failure.actions(self.can_rollback());
+        actions.retain(|action| match action {
+            Action::PowerSaver => self.tools.powerprofilesctl || self.dry_run,
+            Action::OpenPerformance => self.tools.koon_perf || self.dry_run,
+            _ => true,
+        });
+        actions
+    }
+
+    fn open_performance(&mut self) -> Task<Message> {
+        if !self.idle() {
+            return Task::none();
+        }
+        if self.dry_run {
+            let line = "[dry run] would open Kōon Performance";
+            println!("{line}");
+            self.log.info(line);
+            self.details_open = true;
+            return Task::none();
+        }
+        Task::perform(async { backend::open_performance() }, Message::PerformanceOpened)
     }
 
     fn show_mok_steps(&self) -> bool {
@@ -290,6 +318,8 @@ impl App {
                 self.set_status(BadgeKind::Warn, "common.previous_version_will_start_at");
             }
             (Action::EnrollKey, _) => self.enrolled(),
+            // It helps the hardware cool down; it does not fix the cause.
+            (Action::PowerSaver, _) => self.set_status(BadgeKind::Ok, "hub.alert.power_saver_active"),
             (Action::RebuildDriver, _) => {
                 self.resolved = true;
                 self.offer_reboot = true;
@@ -327,6 +357,7 @@ impl App {
             Message::Press(Action::Dismiss) => return iced::exit(),
             Message::Press(Action::RollbackOs) => self.confirming = self.idle(),
             Message::Press(Action::OpenMaintenance) => return self.open_maintenance(),
+            Message::Press(Action::OpenPerformance) => return self.open_performance(),
             Message::Press(action) => return self.start(action),
             Message::ConfirmRollback => {
                 self.confirming = false;
@@ -368,7 +399,11 @@ impl App {
             Message::SpaceMeasured(code, filesystem) => self.space_measured(code, filesystem),
             // The hub took over.
             Message::Opened(Ok(())) => return iced::exit(),
-            Message::Opened(Err(err)) => self.status = Some((BadgeKind::Err, err)),
+            Message::Opened(Err(err)) | Message::PerformanceOpened(Err(err)) => {
+                self.status = Some((BadgeKind::Err, err));
+            }
+            // The warning stays, with its advice.
+            Message::PerformanceOpened(Ok(())) => {}
             Message::ToggleDetails => self.details_open = !self.details_open,
             Message::CopyLog => {
                 self.copied = true;
@@ -401,6 +436,8 @@ impl App {
             Action::RollbackOs => "hub.alert.rollback_os",
             Action::CleanCaches => "hub.alert.clean_caches",
             Action::OpenMaintenance => "hub.alert.open_system_maintenance",
+            Action::PowerSaver => "hub.alert.use_power_saver",
+            Action::OpenPerformance => "hub.alert.open_koon_performance",
             Action::EnrollKey => "hub.alert.enroll_secure_boot_key",
             Action::RebuildDriver => "hub.alert.rebuild_gpu_driver",
             Action::Dismiss if self.resolved => "common.close",
@@ -412,7 +449,7 @@ impl App {
     fn actions_row(&self) -> Element<'_, Message> {
         let mut buttons = row![].spacing(spacing::SM).align_y(Alignment::Center);
         let running = self.job.as_ref().map(|(_, action, _)| *action);
-        for action in self.payload.failure.actions(self.can_rollback()) {
+        for action in self.actions() {
             let label = self.action_label(action);
             if action == Action::Dismiss {
                 buttons = buttons.push(space::horizontal());
@@ -429,14 +466,15 @@ impl App {
             } else {
                 // Which updater applies is only known once the system is read.
                 let known = self.system.is_some() || !self.payload.failure.is_os_update();
-                // Opening the hub changes nothing, so it stays available.
-                let enabled = if action == Action::OpenMaintenance {
+                // Opening another window changes nothing, so it stays available.
+                let opens = matches!(action, Action::OpenMaintenance | Action::OpenPerformance);
+                let enabled = if opens {
                     self.idle()
                 } else {
                     known && self.idle() && !self.resolved && self.command_for(action).is_some()
                 };
                 let on_press = enabled.then_some(Message::Press(action));
-                buttons = if matches!(action, Action::RollbackOs | Action::OpenMaintenance) {
+                buttons = if opens || action == Action::RollbackOs {
                     buttons.push(ghost_button(label, on_press, None))
                 } else {
                     buttons.push(accent_button(label, on_press))
@@ -512,7 +550,7 @@ impl App {
         if let Some(detail) = self.payload.failure.detail(self.lang) {
             page = page.push(body(detail));
         }
-        let actions = self.payload.failure.actions(self.can_rollback());
+        let actions = self.actions();
         if let Some(tool) = actions.into_iter().find_map(|a| self.missing_tool(a)) {
             page = page.push(caption(format!("`{tool}` {}", self.lang.t("hub.alert.is_not_installed"))));
         }
@@ -564,6 +602,9 @@ mod tests {
     const LOW_DISK: &str = include_str!("../../testdata/low-disk.json");
     const SECURE_BOOT: &str = include_str!("../../testdata/nvidia-secureboot.json");
     const GPU_DRIVER: &str = include_str!("../../testdata/nvidia-driver.json");
+    const OVERHEATING: &str = include_str!("../../testdata/cpu-overheating.json");
+    const MEMORY: &str = include_str!("../../testdata/memory-pressure.json");
+    const DRIVE: &str = include_str!("../../testdata/drive-health.json");
 
     /// A dry-run dialog on a machine without bootc or rpm-ostree.
     fn dialog(json: &str, lang: Lang) -> App {
@@ -715,6 +756,48 @@ mod tests {
         let mut app = dialog(GPU_DRIVER, Lang::Tr);
         snapshot(app.view(), SIZE, &app.theme(), "alert-gpu-driver-tr");
         assert_eq!(press(&mut app, "Ekran Kartı Sürücüsünü Derle"), 1);
+    }
+
+    #[test]
+    fn overheating_dialog_offers_power_saver_and_performance() {
+        let mut app = dialog(OVERHEATING, Lang::En);
+        assert_shows(app.view(), SIZE, "The processor is overheating");
+        assert_shows(app.view(), SIZE, "CPU temperature: 96 °C");
+        snapshot(app.view(), SIZE, &app.theme(), "alert-overheating");
+        assert_eq!(press(&mut app, "Use Power Saver"), 1);
+        assert!(app.log_text().ends_with("powerprofilesctl set power-saver"), "{}", app.log_text());
+        assert_eq!(press(&mut app, "Open Kōon Performance"), 1);
+        assert!(app.log_text().ends_with("would open Kōon Performance"));
+
+        // Switching profiles is not reported as having fixed it.
+        let _ = app.finished(Action::PowerSaver, 0);
+        assert!(!app.resolved);
+        assert!(app.status.as_ref().unwrap().1.starts_with("Power Saver is on."));
+
+        // A real dialog without koon-perf or power profiles hides both.
+        app.dry_run = false;
+        assert_eq!(app.actions(), [Action::Dismiss]);
+        app.tools.koon_perf = true;
+        assert_eq!(app.actions(), [Action::OpenPerformance, Action::Dismiss]);
+
+        let app = dialog(OVERHEATING, Lang::Tr);
+        assert_shows(app.view(), SIZE, "İşlemci aşırı ısınıyor");
+        snapshot(app.view(), SIZE, &app.theme(), "alert-overheating-tr");
+    }
+
+    #[test]
+    fn memory_and_drive_dialogs() {
+        let mut app = dialog(MEMORY, Lang::En);
+        assert_shows(app.view(), SIZE, "Memory is almost full");
+        press(&mut app, "Technical Details");
+        assert!(app.log_text().contains("firefox"));
+        snapshot(app.view(), SIZE, &app.theme(), "alert-memory");
+
+        let app = dialog(DRIVE, Lang::En);
+        assert_shows(app.view(), SIZE, "Drive health warning");
+        assert_shows(app.view(), SIZE, "Example SSD 1TB");
+        assert_eq!(app.actions(), [Action::Dismiss]);
+        snapshot(app.view(), SIZE, &app.theme(), "alert-drive");
     }
 
     #[test]

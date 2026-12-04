@@ -1,0 +1,5 @@
+{
+  "kind": "drive_health",
+  "model": "Example SSD 1TB",
+  "fault": "failing"
+}

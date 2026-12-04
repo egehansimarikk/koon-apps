@@ -6,7 +6,7 @@ Native desktop utilities for **Kōon OS**, written in Rust with [Iced](https://i
 
 | App | Purpose | D-Bus name | CLI flags | Suggested hotkey |
 | --- | --- | --- | --- | --- |
-| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, gaming stack, Widevine for Kōon Browser, error alerts | `org.koon.Hub` | `--alert`, `--watch-errors`, `--dry-run`, `--webhid-access VVVV:PPPP` | |
+| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, game launchers, gaming stack, Widevine for Kōon Browser, error alerts | `org.koon.Hub` | `--alert`, `--watch-errors`, `--dry-run`, `--webhid-access VVVV:PPPP` | |
 | `koon-perf` | Power profiles, GPU mode, live system telemetry | `org.koon.Perf` | none | |
 | `koon-audio` | Output devices, per-app volume, system-wide 10-band parametric EQ | `org.koon.Audio` | none | |
 | `koon-capture` | Screenshots and instant replay | `org.koon.Capture` | `--fullscreen`, `--region`, `--window`, `--no-clipboard`, `--save-replay`, `--replay-start [SECS]`, `--replay-stop`, `--daemon [SECS]` | `PrintScreen` → `koon-capture --region` |
@@ -28,12 +28,18 @@ bind = SUPER, V, exec, koon-clip --toggle
 
 `koon-hub --watch-errors` watches `bootc-fetch-apply-updates`, `supergfxd`, `nvidia-powerd`, `bluetooth` and `NetworkManager`, and the user's `pipewire`, `pipewire-pulse` and `wireplumber`. When one fails it sends a notification and opens a dialog with recovery buttons and the journal. Tasks that fail inside the hub open the same dialog. It uses only systemd, D-Bus and XDG autostart, so it works on any desktop. Compositors that do not run XDG autostart (labwc, for example) must start it themselves.
 
-Once a minute the watcher also checks two things no failed unit reports:
+Once a minute the watcher also checks things no failed unit reports:
 
 - **Disk space** on the system disk (`/sysroot` on ostree and bootc systems, whose `/` is a read-only image that always looks full; `/` elsewhere) and `/var/home`. It warns below 5 GB, or below 10 % while under 20 GB, and is critical below 2 GB. It alerts again after 6 hours, on turning critical, or after another 512 MB is lost. The dialog offers **Clean Caches** (unused Flatpak runtimes, and journals beyond 200 MB) and **Open System & Maintenance**.
 - **NVIDIA driver.** With an NVIDIA GPU and the proprietary driver installed, it reports a module that is not loaded, a failing `nvidia-smi` (run once per session, never on a suspended GPU) or a failed `akmods` unit. A Secure Boot signature rejection offers **Enroll Secure Boot Key** (`ujust koon-secureboot`); anything else offers **Rebuild GPU Driver** (`akmods --force`) and **Rollback OS**. A GPU switched off with `supergfxctl` or bound to `vfio-pci` is ignored.
+- **Drive health.** S.M.A.R.T. trouble as UDisks2 reports it: an ATA drive that is failing, or an NVMe critical warning. Each is mentioned once a day.
 
-**Apps & Gaming** does not offer to `rpm-ostree install` GameMode or MangoHud on bootc systems, or when their launchers are already on `PATH`. Its **Media & DRM Support** card installs Google's Widevine module for Kōon Browser on request. The module is downloaded from Google with `curl`, checked against the SHA-512 in the list [Mozilla publishes for Firefox](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/content/gmp-sources/widevinecdm.json), and installed in `~/.local/share/koon-browser/WidevineCdm/`, without root. The card also removes it.
+Every 15 seconds it also reads temperatures and memory, from the same sensors as `koon-perf` (which need not be installed). These warnings need three samples in a row and repeat after 30 minutes at the earliest. They arrive as a notification only, so no window opens over a game; **Show Details** opens the dialog.
+
+- **Overheating:** CPU or GPU above 90 °C (`coretemp`, `k10temp`, `zenpower`, `amdgpu` edge, `nouveau`, or `nvidia-smi`). A suspended GPU is not woken, and an NVIDIA GPU below 70 °C is asked only once a minute. **Use Power Saver** runs `powerprofilesctl set power-saver`.
+- **Memory pressure:** less than 5 % of RAM available with less than 10 % of swap free (or no swap), or every task stalled on memory for 15 % of the last minute.
+
+**Apps & Gaming** has a card each for Steam, Heroic Games Launcher, Lutris and ProtonUp-Qt: install from Flathub with one click, or uninstall after a confirmation. A card shows the app's size from `flatpak list` and its data in `~/.var/app`. Uninstalling never deletes that data. The tab does not offer to `rpm-ostree install` GameMode or MangoHud on bootc systems, or when their launchers are already on `PATH`. Its **Media & DRM Support** card installs Google's Widevine module for Kōon Browser on request. The module is downloaded from Google with `curl`, checked against the SHA-512 in the list [Mozilla publishes for Firefox](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/content/gmp-sources/widevinecdm.json), and installed in `~/.local/share/koon-browser/WidevineCdm/`, without root. The card also removes it.
 
 To try a dialog without changing anything:
 
@@ -42,7 +48,7 @@ koon-hub --alert --payload apps/koon-hub/testdata/bluetooth.json --dry-run
 koon-hub --alert --unit pipewire.service --user --dry-run
 ```
 
-A payload is JSON with a `kind` of `unit_failed` (with `unit` and `scope`), `os_update_failed`, `flatpak_update_failed`, `rollback_failed`, `layer_reset_failed`, `recipe_failed` (with `recipe`), `install_failed` (with `component`), `low_disk_space` (with `mount`, `free_bytes` and `critical`) or `gpu_driver` (with `cause`: `secure_boot` or `driver`), plus optional `exit_code` and `log`.
+A payload is JSON with a `kind` of `unit_failed` (with `unit` and `scope`), `os_update_failed`, `flatpak_update_failed`, `rollback_failed`, `layer_reset_failed`, `recipe_failed` (with `recipe`), `install_failed` (with `component`), `low_disk_space` (with `mount`, `free_bytes` and `critical`) `gpu_driver` (with `cause`: `secure_boot` or `driver`), `uninstall_failed` (with `component`), `overheating` (with `sensor`: `cpu` or `gpu`, and `celsius`), `memory_pressure` (with `ram_percent`, and optionally `swap_percent` and `largest`) or `drive_health` (with `model` and `fault`: `temperature`, `backup_memory`, `spare_low`, `failing` or `read_only`), plus optional `exit_code` and `log`.
 
 ### Languages
 
@@ -122,7 +128,7 @@ Both workflows use the self-hosted runner, which needs `curl`, `python3`, `bzip2
 | `crates/koon-i18n` | Message catalogs and language selection for `koon-hub` and `koon-browser` |
 | `crates/koon-ipc` | D-Bus services, client proxies and shared types (`org.koon.*`) |
 | `crates/koon-sys` | Process execution, XDG paths, atomic writes, `pkexec` elevation (no GUI dependency) |
-| `crates/koon-dist` | Release manifest: binaries, desktop entries and tarball layout, checked by tests |
+| `crates/koon-dist` | Release manifest: binaries, desktop entries, icons and tarball layout, checked by tests |
 | `apps/koon-*` | The six applications, and `koon-browser` |
 
 ## Runtime dependencies
@@ -139,7 +145,7 @@ The apps call external tools. Install the ones for the features you use.
 | `koon-wall` | `swww` or `swaybg` |
 | `koon-perf` | `power-profiles-daemon`, `supergfxctl` (GPU mode), `nvidia-smi` (NVIDIA telemetry) |
 | `koon-browser` | `curl` (update notice); `rpm-ostree` (staged updates); `koon-hub` (WebHID access, Widevine) |
-| `koon-hub` | `bootc` and/or `rpm-ostree`, `flatpak`, `pkexec`, `systemctl`, `journalctl`, `df`; `ujust` for the setup recipes; `nvidia-smi` and `akmods` for the driver check and rebuild; `udevadm` for WebHID access; `curl` for Widevine |
+| `koon-hub` | `bootc` and/or `rpm-ostree`, `flatpak`, `pkexec`, `systemctl`, `journalctl`, `df`, `du`; UDisks2 for drive health; `powerprofilesctl` and `koon-perf` for the overheating buttons; `ujust` for the setup recipes; `nvidia-smi` and `akmods` for the driver check and rebuild; `udevadm` for WebHID access; `curl` for Widevine |
 
 ## Building
 
@@ -165,7 +171,7 @@ make dist-check          # verify the tarball against the koon-dist manifest
 
 ## Installing
 
-`make install` copies already-built binaries, so build first:
+`make install` copies already-built binaries, their desktop entries, icons (`share/icons/hicolor/scalable/apps/`, sources in `assets/icons/`) and autostart entries, so build first:
 
 ```sh
 make build

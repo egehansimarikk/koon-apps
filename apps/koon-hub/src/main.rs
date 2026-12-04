@@ -1,10 +1,10 @@
-//! Kōon Hub — system updates and maintenance, setup recipes, gaming stack and
-//! error alerts.
+//! Kōon Hub — system updates and maintenance, setup recipes, game launchers,
+//! gaming stack and error alerts.
 //!
 //! * `koon-hub` opens the hub window.
 //! * `koon-hub --alert …` shows the dialog for one failure.
-//! * `koon-hub --watch-errors` watches critical services, free disk space and
-//!   the NVIDIA driver, and raises alerts.
+//! * `koon-hub --watch-errors` watches critical services, disk space and
+//!   health, the NVIDIA driver, temperatures and memory, and raises alerts.
 //! * `koon-hub --webhid-access VVVV:PPPP` asks to give the session access to a
 //!   WebHID device; `--webhid-apply` is its privileged half.
 
@@ -14,6 +14,7 @@ mod backend;
 mod bootc;
 mod cli;
 mod health;
+mod launchers;
 mod parsers;
 mod recipes;
 #[cfg(test)]

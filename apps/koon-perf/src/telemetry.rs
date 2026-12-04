@@ -4,11 +4,12 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use koon_sys::nvidia::NvidiaGpu;
 use koon_sys::pci::{PCI_DEVICES, all_suspended, nvidia_display_devices};
+use koon_sys::sensors;
 use sysinfo::System;
 
 use crate::backend;
-use crate::parsers::NvidiaGpu;
 
 /// Number of samples kept for sparklines (60 × 1.5 s = 90 s).
 pub const HISTORY_LEN: usize = 60;
@@ -55,6 +56,8 @@ pub struct Snapshot {
     pub per_core: Vec<f32>,
     /// Average core frequency in MHz.
     pub cpu_freq_mhz: u64,
+    /// Package temperature in °C, where a sensor reports it.
+    pub cpu_temp_c: Option<f32>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub swap_used: u64,
@@ -153,6 +156,7 @@ fn sample_host(system: &Mutex<Option<System>>) -> Snapshot {
         cpu_usage: sys.global_cpu_usage(),
         per_core,
         cpu_freq_mhz,
+        cpu_temp_c: sensors::cpu_temperature(Path::new(sensors::HWMON)),
         mem_used: sys.used_memory(),
         mem_total: sys.total_memory(),
         swap_used: sys.used_swap(),

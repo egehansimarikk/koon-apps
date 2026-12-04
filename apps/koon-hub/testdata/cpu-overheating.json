@@ -1,0 +1,5 @@
+{
+  "kind": "overheating",
+  "sensor": "cpu",
+  "celsius": 96
+}

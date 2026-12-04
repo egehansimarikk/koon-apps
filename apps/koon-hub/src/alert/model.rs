@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
+use koon_ipc::udisks::DriveFault;
 use koon_sys::{CommandSpec, run};
 use serde::{Deserialize, Serialize};
 
 use crate::bootc::{self, Engine};
 use crate::health::disk::{self, GIB};
 use crate::health::gpu::GpuCause;
+use crate::health::thermal::Sensor;
 use crate::recipes;
 use koon_i18n::Lang;
 
@@ -49,6 +51,9 @@ pub enum Failure {
     InstallFailed {
         component: String,
     },
+    UninstallFailed {
+        component: String,
+    },
     LowDiskSpace {
         mount: String,
         free_bytes: u64,
@@ -57,6 +62,22 @@ pub enum Failure {
     },
     GpuDriver {
         cause: GpuCause,
+    },
+    Overheating {
+        sensor: Sensor,
+        celsius: u16,
+    },
+    MemoryPressure {
+        ram_percent: u8,
+        #[serde(default)]
+        swap_percent: Option<u8>,
+        /// The program using the most memory.
+        #[serde(default)]
+        largest: Option<String>,
+    },
+    DriveHealth {
+        model: String,
+        fault: DriveFault,
     },
 }
 
@@ -117,6 +138,8 @@ pub enum Action {
     RollbackOs,
     CleanCaches,
     OpenMaintenance,
+    PowerSaver,
+    OpenPerformance,
     EnrollKey,
     RebuildDriver,
     Dismiss,
@@ -136,7 +159,9 @@ impl Failure {
         match self {
             Self::UnitFailed { unit, .. } => Some(unit),
             Self::RecipeFailed { recipe } => Some(recipe),
-            Self::InstallFailed { component } => Some(component),
+            Self::InstallFailed { component } | Self::UninstallFailed { component } => Some(component),
+            Self::Overheating { sensor, .. } => Some(sensor.label()),
+            Self::DriveHealth { model, .. } => (!model.is_empty()).then_some(model.as_str()),
             Self::LowDiskSpace { mount, .. } => Some(mount),
             Self::GpuDriver { .. } => Some("NVIDIA"),
             _ => None,
@@ -145,9 +170,33 @@ impl Failure {
 
     /// A line with the measured values, if the failure has any.
     pub fn detail(&self, lang: Lang) -> Option<String> {
-        let Self::LowDiskSpace { mount, free_bytes, .. } = self else { return None };
-        let free = format!("{:.1} GB", *free_bytes as f64 / GIB as f64);
-        Some(lang.tf("hub.alert.free_space_on", &[("mount", mount), ("free", &lang.decimal(&free))]))
+        match self {
+            Self::LowDiskSpace { mount, free_bytes, .. } => {
+                let free = format!("{:.1} GB", *free_bytes as f64 / GIB as f64);
+                let args = [("mount", mount.as_str()), ("free", &lang.decimal(&free))];
+                Some(lang.tf("hub.alert.free_space_on", &args))
+            }
+            Self::Overheating { sensor, celsius } => {
+                let args = [("sensor", sensor.label()), ("celsius", &celsius.to_string())];
+                Some(lang.tf("hub.alert.temperature_now", &args))
+            }
+            Self::MemoryPressure { ram_percent, swap_percent, largest } => {
+                let ram = ram_percent.to_string();
+                let mut detail = match swap_percent {
+                    Some(swap) => {
+                        lang.tf("hub.alert.memory_usage", &[("ram", &ram), ("swap", &swap.to_string())])
+                    }
+                    None => lang.tf("hub.alert.memory_usage_no_swap", &[("ram", &ram)]),
+                };
+                if let Some(name) = largest {
+                    detail.push_str(" · ");
+                    detail.push_str(&lang.tf("hub.alert.largest_program", &[("name", name)]));
+                }
+                Some(detail)
+            }
+            Self::DriveHealth { model, .. } if !model.is_empty() => Some(model.clone()),
+            _ => None,
+        }
     }
 
     pub fn title(&self, lang: Lang) -> &'static str {
@@ -158,6 +207,12 @@ impl Failure {
             Self::LayerResetFailed => "hub.alert.removing_layered_packages_failed",
             Self::RecipeFailed { .. } => "hub.alert.setup_task_failed",
             Self::InstallFailed { .. } => "hub.alert.installation_failed",
+            Self::UninstallFailed { .. } => "hub.alert.uninstall_failed",
+            Self::Overheating { sensor: Sensor::Cpu, .. } => "hub.alert.cpu_is_overheating",
+            Self::Overheating { sensor: Sensor::Gpu, .. } => "hub.alert.gpu_is_overheating",
+            Self::MemoryPressure { .. } => "hub.alert.memory_is_almost_full",
+            Self::DriveHealth { fault: DriveFault::Temperature, .. } => "hub.alert.drive_is_overheating",
+            Self::DriveHealth { .. } => "hub.alert.drive_health_warning",
             Self::LowDiskSpace { critical: true, .. } => "hub.alert.disk_space_is_critically_low",
             Self::LowDiskSpace { .. } => "hub.alert.disk_space_is_running_low",
             Self::GpuDriver { cause: GpuCause::SecureBoot } => "hub.alert.secure_boot_blocked_nvidia_driver",
@@ -186,6 +241,16 @@ impl Failure {
             Self::LayerResetFailed => "hub.alert.layered_packages_are_still_installed",
             Self::RecipeFailed { .. } => "hub.alert.setup_task_stopped_before_finishing",
             Self::InstallFailed { .. } => "hub.alert.component_was_not_installed",
+            Self::UninstallFailed { .. } => "hub.alert.component_was_not_removed",
+            Self::Overheating { .. } => "hub.alert.overheating_advice",
+            Self::MemoryPressure { .. } => "hub.alert.memory_advice",
+            Self::DriveHealth { fault, .. } => match fault {
+                DriveFault::Temperature => "hub.alert.drive_temperature_advice",
+                DriveFault::BackupMemory => "hub.alert.drive_backup_memory_advice",
+                DriveFault::SpareLow => "hub.alert.drive_spare_advice",
+                DriveFault::Failing => "hub.alert.drive_failing_advice",
+                DriveFault::ReadOnly => "hub.alert.drive_read_only_advice",
+            },
             Self::LowDiskSpace { .. } => "hub.alert.bootc_image_updates_need_free",
             Self::GpuDriver { cause: GpuCause::SecureBoot } => "hub.alert.secure_boot_refused_to_load",
             Self::GpuDriver { cause: GpuCause::Driver } => "hub.alert.graphics_driver_did_not_load",
@@ -217,6 +282,10 @@ impl Failure {
                 }
                 Self::GpuDriver { cause: GpuCause::SecureBoot } => actions.push(Action::EnrollKey),
                 Self::GpuDriver { cause: GpuCause::Driver } => actions.push(Action::RebuildDriver),
+                Self::Overheating { .. } => {
+                    actions.extend([Action::PowerSaver, Action::OpenPerformance]);
+                }
+                Self::MemoryPressure { .. } => actions.push(Action::OpenPerformance),
                 _ => {}
             }
         }
@@ -248,6 +317,7 @@ impl Failure {
                 args.extend(vacuum.args);
                 Some(CommandSpec { program: "sh".into(), args })
             }
+            (Action::PowerSaver, Self::Overheating { .. }) => Some(power_saver_command()),
             (Action::EnrollKey, Self::GpuDriver { cause: GpuCause::SecureBoot }) => {
                 recipes::find(recipes::SECURE_BOOT).map(|r| r.command())
             }
@@ -262,6 +332,11 @@ impl Failure {
             _ => None,
         }
     }
+}
+
+/// Needs no password: any local session may change the power profile.
+pub fn power_saver_command() -> CommandSpec {
+    CommandSpec::new("powerprofilesctl", &["set", "power-saver"])
 }
 
 fn scoped<'a>(scope: Scope, args: &[&'a str]) -> Vec<&'a str> {
@@ -424,6 +499,52 @@ mod tests {
         let payload = Payload::new(driver);
         assert_eq!(Payload::parse(&serde_json::to_string(&payload).unwrap()).unwrap(), payload);
         assert!(Payload::parse(r#"{"kind":"low_disk_space","mount":"/etc","free_bytes":1}"#).is_err());
+    }
+
+    #[test]
+    fn hardware_warnings_explain_and_suggest() {
+        use Action::*;
+        let hot = Failure::Overheating { sensor: Sensor::Gpu, celsius: 94 };
+        assert_eq!(hot.actions(true), [PowerSaver, OpenPerformance, Dismiss]);
+        assert_eq!(command(&hot, PowerSaver, None).unwrap(), "powerprofilesctl set power-saver");
+        assert_eq!(hot.title(Lang::En), "The graphics card is overheating");
+        assert_eq!(hot.detail(Lang::En).unwrap(), "GPU temperature: 94 °C");
+
+        let memory =
+            Failure::MemoryPressure { ram_percent: 97, swap_percent: Some(92), largest: Some("game".into()) };
+        assert_eq!(memory.actions(true), [OpenPerformance, Dismiss]);
+        assert_eq!(command(&memory, PowerSaver, None), None);
+        assert_eq!(
+            memory.detail(Lang::En).unwrap(),
+            "RAM 97% used, swap 92% used · Using the most memory: game"
+        );
+
+        let drive = Failure::DriveHealth { model: "SSD 1TB".into(), fault: DriveFault::Failing };
+        assert_eq!(drive.actions(true), [Dismiss]);
+        assert_eq!(drive.detail(Lang::En).unwrap(), "SSD 1TB");
+        assert!(drive.explanation(Lang::En).contains("Back up"));
+        let unnamed = Failure::DriveHealth { model: String::new(), fault: DriveFault::Failing };
+        assert_eq!((unnamed.subject(), unnamed.detail(Lang::En)), (None, None));
+
+        // Every variant survives the trip to the dialog process, in every language.
+        let faults = [
+            DriveFault::Temperature,
+            DriveFault::BackupMemory,
+            DriveFault::SpareLow,
+            DriveFault::Failing,
+            DriveFault::ReadOnly,
+        ];
+        let drives = faults.map(|fault| Failure::DriveHealth { model: "m".into(), fault });
+        let removed = Failure::UninstallFailed { component: "Lutris".into() };
+        for failure in [hot, memory, removed].into_iter().chain(drives) {
+            for lang in Lang::ALL {
+                for text in [failure.title(lang), failure.explanation(lang)] {
+                    assert!(!text.starts_with("hub."), "{}: {text}", lang.code());
+                }
+            }
+            let payload = Payload::new(failure);
+            assert_eq!(Payload::parse(&serde_json::to_string(&payload).unwrap()).unwrap(), payload);
+        }
     }
 
     /// Runs the real cleanup script with stubbed tools.

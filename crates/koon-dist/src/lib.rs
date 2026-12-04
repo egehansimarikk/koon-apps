@@ -1,7 +1,8 @@
 //! Release manifest for the Kōon apps.
 //!
 //! The single source of truth for what ships: the six binaries, their
-//! desktop entries, the autostart entries and the release tarball layout.
+//! desktop entries and icons, the autostart entries and the release tarball
+//! layout.
 //! Tests check `assets/`, the `Makefile`, the workspace and the release
 //! workflow against it, and `make dist-check` compares the built tarball
 //! with [`tarball_entries`] (printed by this crate's binary).
@@ -41,12 +42,16 @@ pub const AUTOSTART: [(&str, &str); 3] = [
 /// Top-level directory (and file stem) of the release archive.
 pub const DIST_NAME: &str = "koon-apps-linux-x86_64";
 
+/// Where scalable icons go, under `share/` in a prefix and the tarball.
+pub const ICON_DIR: &str = "share/icons/hicolor/scalable/apps";
+
 /// Every file in the release tarball, as `tar -t` lists it, sorted.
 pub fn tarball_entries() -> Vec<String> {
     let mut entries: Vec<String> = APPS
         .iter()
         .map(|a| format!("{DIST_NAME}/bin/{}", a.binary))
         .chain(APPS.iter().map(|a| format!("{DIST_NAME}/share/applications/{}.desktop", a.app_id)))
+        .chain(APPS.iter().map(|a| format!("{DIST_NAME}/{ICON_DIR}/{}.svg", a.app_id)))
         .chain(AUTOSTART.iter().map(|(id, _)| format!("{DIST_NAME}/etc/xdg/autostart/{id}.desktop")))
         .chain(["LICENSE", "install.sh"].map(|f| format!("{DIST_NAME}/{f}")))
         .collect();
@@ -193,6 +198,7 @@ mod tests {
             assert_eq!(exec_binary(&e["Exec"]), app.binary, "{rel}: Exec");
             assert_eq!(e.get("TryExec").map(String::as_str), Some(app.binary), "{rel}: TryExec");
             assert_eq!(e["StartupWMClass"], app.app_id, "{rel}: StartupWMClass must equal the app_id");
+            assert_eq!(e["Icon"], app.app_id, "{rel}: Icon must be the app's own");
             assert!(e["Categories"].ends_with(';'), "{rel}: Categories must end with ';'");
             assert!(e.get("Keywords").is_none_or(|k| k.ends_with(';')), "{rel}: Keywords must end with ';'");
             assert_eq!(e.get("Terminal").map(String::as_str), Some("false"), "{rel}");
@@ -232,8 +238,30 @@ mod tests {
             let e = entry(&rel);
             assert_eq!(e["Exec"], command, "{rel}");
             assert_eq!(e.get("NoDisplay").map(String::as_str), Some("true"), "{rel}: must be NoDisplay");
-            assert!(APPS.iter().any(|a| a.binary == exec_binary(command)), "{rel}: unknown binary");
+            let app = APPS.iter().find(|a| a.binary == exec_binary(command));
+            let app = app.unwrap_or_else(|| panic!("{rel}: unknown binary"));
+            assert_eq!(e["Icon"], app.app_id, "{rel}: Icon");
         }
+    }
+
+    #[test]
+    fn every_app_has_a_scalable_icon_in_the_koon_palette() {
+        let suite = APPS.iter().map(|a| format!("assets/icons/hicolor/scalable/apps/{}.svg", a.app_id));
+        let browser = format!("apps/koon-browser/assets/{BROWSER_APP_ID}.svg");
+        for rel in suite.chain([browser]) {
+            let svg = read(&rel);
+            assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), "{rel}: not an SVG");
+            assert!(svg.contains("viewBox=\"0 0 128 128\""), "{rel}: viewBox");
+            for color in ["#0b0e17", "#38bdf8"] {
+                assert!(svg.contains(color), "{rel}: missing {color}");
+            }
+            // Icons must render on their own.
+            for external in ["<image", "<text", "href=\"http", "<script"] {
+                assert!(!svg.contains(external), "{rel}: {external}");
+            }
+        }
+        let files = std::fs::read_dir(root().join("assets/icons/hicolor/scalable/apps")).unwrap().count();
+        assert_eq!(files, APPS.len(), "one icon per app, no strays");
     }
 
     #[test]
@@ -248,6 +276,7 @@ mod tests {
         let manifest: Vec<&str> = APPS.iter().map(|a| a.binary).collect();
         assert_eq!(bins, manifest);
         assert!(makefile.contains(&format!("DIST_NAME  := {DIST_NAME}")), "Makefile DIST_NAME");
+        assert!(makefile.contains(&format!("ICON_DIR        := {ICON_DIR}")), "Makefile ICON_DIR");
         for target in ["build:", "dist:", "dist-check:", "install:", "uninstall:"] {
             assert!(makefile.lines().any(|l| l.starts_with(target)), "Makefile lacks {target}");
         }
@@ -275,7 +304,8 @@ mod tests {
     #[test]
     fn tarball_layout() {
         let entries = tarball_entries();
-        assert_eq!(entries.len(), APPS.len() * 2 + AUTOSTART.len() + 2);
+        assert_eq!(entries.len(), APPS.len() * 3 + AUTOSTART.len() + 2);
+        assert!(entries.contains(&format!("{DIST_NAME}/share/icons/hicolor/scalable/apps/org.koon.Hub.svg")));
         assert!(entries.contains(&format!("{DIST_NAME}/bin/koon-wall")));
         assert!(entries.contains(&format!("{DIST_NAME}/share/applications/org.koon.Clip.desktop")));
         assert!(entries.contains(&format!("{DIST_NAME}/etc/xdg/autostart/org.koon.Clip.Daemon.desktop")));

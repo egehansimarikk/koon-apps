@@ -13,8 +13,8 @@
 //! [`PerfProxy`] / [`HubProxy`] or the one-shot [`query_perf_state`] /
 //! [`query_system_status`] helpers.
 //!
-//! [`notify`] and [`systemd`] are small clients for standard (non-Kōon)
-//! services that work on every desktop environment.
+//! [`notify`], [`systemd`] and [`udisks`] are small clients for standard
+//! (non-Kōon) services that work on every desktop environment.
 
 pub mod audio;
 pub mod capture;
@@ -25,6 +25,7 @@ pub mod notify;
 pub mod perf;
 pub mod systemd;
 pub mod types;
+pub mod udisks;
 pub mod wall;
 
 pub use audio::{AUDIO_BUS_NAME, AUDIO_OBJECT_PATH, AudioProxy, AudioService};

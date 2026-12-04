@@ -8,10 +8,11 @@ mod model;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
-pub use model::{Failure, Payload, Scope, valid_unit_name};
+pub use model::{Failure, Payload, Scope, power_saver_command, valid_unit_name};
 
 use crate::cli::AlertSource;
 use koon_i18n::Lang;
+use koon_ipc::notify::{Notice, notify_critical_and_wait};
 
 /// Desktop file id, so notifications carry the hub's name and icon.
 const APP_ID: &str = "org.koon.Hub";
@@ -56,16 +57,54 @@ pub fn show_and_wait(payload: &Payload, dry_run: bool) -> Result<(), String> {
     if status.success() { Ok(()) } else { Err(format!("the alert window exited with {status}")) }
 }
 
+/// A notification's text: the measured values, then what to do.
+fn notification_body(failure: &Failure, lang: Lang) -> String {
+    let body = failure.explanation(lang);
+    if let Some(detail) = failure.detail(lang) {
+        format!("{detail}. {body}")
+    } else if let Some(subject) = failure.subject() {
+        format!("{subject}: {body}")
+    } else {
+        body.to_owned()
+    }
+}
+
+/// Button keys of [`notify_with_buttons`].
+pub const SHOW_DETAILS: &str = "details";
+pub const USE_POWER_SAVER: &str = "power-saver";
+
+/// A critical notification with its suggested actions as buttons, for problems
+/// that arrive without a dialog. Returns the pressed button's key, or `None`
+/// once it is closed.
+pub async fn notify_with_buttons(
+    payload: &Payload,
+    lang: Lang,
+    power_saver: bool,
+) -> Result<Option<String>, String> {
+    let failure = &payload.failure;
+    let mut actions = Vec::new();
+    if power_saver && matches!(failure, Failure::Overheating { .. }) {
+        actions.push((USE_POWER_SAVER, lang.t("hub.alert.use_power_saver")));
+    }
+    actions.push((SHOW_DETAILS, lang.t("hub.alert.show_details")));
+    let body = notification_body(failure, lang);
+    let notice = Notice {
+        app_name: "Kōon Hub",
+        app_id: APP_ID,
+        icon: "dialog-warning",
+        summary: failure.title(lang),
+        body: &body,
+        actions: &actions,
+        timeout_ms: 0,
+    };
+    notify_critical_and_wait(&notice).await.map_err(|e| e.to_string())
+}
+
 /// The desktop notification that accompanies a dialog, in case the window is
 /// not noticed (or cannot open).
 pub async fn notify(payload: &Payload, lang: Lang) {
     let failure = &payload.failure;
-    let mut body = failure.explanation(lang).to_owned();
-    if let Some(detail) = failure.detail(lang) {
-        body = format!("{detail}. {body}");
-    } else if let Some(subject) = failure.subject() {
-        body = format!("{subject}: {body}");
-    }
+    let body = notification_body(failure, lang);
     if let Err(err) = koon_ipc::notify::notify_error(APP_ID, failure.title(lang), &body).await {
         tracing::warn!("could not send a notification: {err}");
     }

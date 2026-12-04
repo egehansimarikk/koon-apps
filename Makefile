@@ -34,6 +34,8 @@ BROWSER_LOCALES := de en-US es es-419 fr ja ru tr
 CEF_CACHE         ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/koon-cef
 BROWSER_CARGO     := CEF_PATH=$(CEF_CACHE) $(CARGO)
 
+ICON_DIR        := share/icons/hicolor/scalable/apps
+ICON_FILES      := $(sort $(wildcard assets/icons/hicolor/scalable/apps/*.svg))
 DESKTOP_FILES   := $(sort $(wildcard assets/desktop/*.desktop))
 AUTOSTART_FILES := $(sort $(wildcard assets/autostart/*.desktop))
 
@@ -57,9 +59,10 @@ fmt:
 
 dist: build
 	rm -rf $(STAGE) $(TARBALL) $(TARBALL).sha256
-	install -d $(STAGE)/bin $(STAGE)/share/applications $(STAGE)/etc/xdg/autostart
+	install -d $(STAGE)/bin $(STAGE)/share/applications $(STAGE)/$(ICON_DIR) $(STAGE)/etc/xdg/autostart
 	install -m755 $(addprefix $(RELEASE)/,$(BINS)) $(STAGE)/bin/
 	install -m644 $(DESKTOP_FILES) $(STAGE)/share/applications/
+	install -m644 $(ICON_FILES) $(STAGE)/$(ICON_DIR)/
 	install -m644 $(AUTOSTART_FILES) $(STAGE)/etc/xdg/autostart/
 	install -m755 assets/dist/install.sh $(STAGE)/install.sh
 	install -m644 LICENSE $(STAGE)/LICENSE
@@ -76,14 +79,16 @@ dist-check:
 	@rm -f $(DIST_DIR)/.actual $(DIST_DIR)/.expected
 
 install:
-	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/applications $(DESTDIR)$(SYSCONFDIR)/xdg/autostart
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/applications $(DESTDIR)$(PREFIX)/$(ICON_DIR) $(DESTDIR)$(SYSCONFDIR)/xdg/autostart
 	install -m755 $(addprefix $(RELEASE)/,$(BINS)) $(DESTDIR)$(PREFIX)/bin/
 	install -m644 $(DESKTOP_FILES) $(DESTDIR)$(PREFIX)/share/applications/
+	install -m644 $(ICON_FILES) $(DESTDIR)$(PREFIX)/$(ICON_DIR)/
 	install -m644 $(AUTOSTART_FILES) $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/
 
 uninstall:
 	rm -f $(addprefix $(DESTDIR)$(PREFIX)/bin/,$(BINS))
 	rm -f $(addprefix $(DESTDIR)$(PREFIX)/share/applications/,$(notdir $(DESKTOP_FILES)))
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/$(ICON_DIR)/,$(notdir $(ICON_FILES)))
 	rm -f $(addprefix $(DESTDIR)$(SYSCONFDIR)/xdg/autostart/,$(notdir $(AUTOSTART_FILES)))
 
 # --- koon-browser -------------------------------------------------------------

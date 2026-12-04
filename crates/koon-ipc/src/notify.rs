@@ -68,6 +68,16 @@ pub struct Notice<'a> {
 /// it is closed (`None`). Some notification servers do not show buttons:
 /// offer the same action somewhere else too.
 pub async fn notify_and_wait(notice: &Notice<'_>) -> zbus::Result<Option<String>> {
+    send_and_wait(notice, None).await
+}
+
+/// [`notify_and_wait`] with critical urgency: desktops keep it on screen, even
+/// over a full-screen program, until it is dismissed.
+pub async fn notify_critical_and_wait(notice: &Notice<'_>) -> zbus::Result<Option<String>> {
+    send_and_wait(notice, Some(URGENCY_CRITICAL)).await
+}
+
+async fn send_and_wait(notice: &Notice<'_>, urgency: Option<u8>) -> zbus::Result<Option<String>> {
     let conn = Connection::session().await?;
     let proxy = NotificationsProxy::new(&conn).await?;
     // One stream for both signals, so they arrive in the order sent: a
@@ -76,7 +86,10 @@ pub async fn notify_and_wait(notice: &Notice<'_>) -> zbus::Result<Option<String>
     let mut signals = proxy.inner().receive_all_signals().await?;
 
     let actions: Vec<&str> = notice.actions.iter().flat_map(|(key, label)| [*key, *label]).collect();
-    let hints = HashMap::from([("desktop-entry", Value::from(notice.app_id))]);
+    let mut hints = HashMap::from([("desktop-entry", Value::from(notice.app_id))]);
+    if let Some(urgency) = urgency {
+        hints.insert("urgency", Value::from(urgency));
+    }
     let id = proxy
         .notify(
             notice.app_name,
