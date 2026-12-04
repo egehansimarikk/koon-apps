@@ -1,0 +1,9 @@
+{
+  "NewTabPageLocation": "koon://newtab/",
+  "HomepageLocation": "koon://newtab/",
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "PromotionsEnabled": false
+}

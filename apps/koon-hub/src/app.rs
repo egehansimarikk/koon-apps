@@ -1,6 +1,8 @@
 //! The hub window: state, the single-job runner and the "Apps & Gaming" tab.
-//! The "System & Maintenance" tab is drawn by [`maintenance`].
+//! The "System & Maintenance" tab is drawn by [`maintenance`], the game
+//! launcher cards by [`games`].
 
+mod games;
 mod maintenance;
 
 use std::collections::VecDeque;
@@ -12,8 +14,8 @@ use koon_ipc::{HubHandle, HubRequest, ServiceEvent, SystemStatus};
 use koon_ui::theme::{self, spacing};
 use koon_ui::typography::{body, caption, title};
 use koon_ui::{
-    BadgeKind, LogBuffer, LogStream, accent_button, banner, confirm_card, ghost_button, glass_card_with,
-    log_viewer, modal, segmented, spinner, status_badge, toggle_row,
+    BadgeKind, LogBuffer, LogLabels, LogStream, accent_button, banner, confirm_card, ghost_button,
+    glass_card_with, log_viewer_with, modal, segmented, spinner, status_badge, toggle_row,
 };
 
 use crate::alert::{self, Failure, Payload, app::PKEXEC_DISMISSED};
@@ -21,26 +23,18 @@ use crate::backend::{
     self, CmdEvent, CommandSpec, Component, GamingStatus, Install, KOON_JUSTFILE, Tools, UpdateCheck,
 };
 use crate::bootc::{self, Engine, SystemImage};
-use crate::i18n::Lang;
+use crate::launchers::{self, DataSizes, Launcher, Statuses};
 use crate::parsers::{JustRecipe, OstreeStatus};
 use crate::recipes::{self, RECIPES, SecureBootOutcome};
+use crate::widevine;
+use koon_i18n::Lang;
+use koon_sys::widevine::{CdmVersion, cdm_root};
 
 const SPINNER_INTERVAL: Duration = Duration::from_millis(90);
 
 /// What the rollback confirmation (hub and alert dialog) says.
 pub fn rollback_explanation(lang: Lang) -> &'static str {
-    lang.pick(
-        "At the next reboot the previous system version starts instead of this one.\n\n\
-         • A downloaded update that is not applied yet is discarded.\n\
-         • System settings in /etc return to how they were in that version.\n\
-         • Your files and apps in your home folder are not changed.\n\
-         • Automatic updates pause until you reboot.",
-        "Bir sonraki açılışta bu sürüm yerine önceki sistem sürümü başlar.\n\n\
-         • İndirilmiş ama henüz uygulanmamış güncelleme silinir.\n\
-         • /etc içindeki sistem ayarları o sürümdeki haline döner.\n\
-         • Ev klasörünüzdeki dosyalar ve uygulamalar değişmez.\n\
-         • Yeniden başlatana kadar otomatik güncellemeler durur.",
-    )
+    lang.t("hub.main.at_next_reboot_previous_system")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +49,8 @@ pub enum Confirm {
     Rollback,
     ResetLayers,
     Recipe(usize),
+    InstallWidevine,
+    UninstallLauncher(Launcher),
 }
 
 fn is_secure_boot(kind: &JobKind) -> bool {
@@ -74,6 +70,7 @@ pub enum LogTarget {
     Updates,
     Recipe(usize),
     Gaming,
+    Launchers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +81,8 @@ pub enum JobKind {
     ResetLayers,
     Recipe(usize),
     Install(Component),
+    InstallLauncher(Launcher),
+    UninstallLauncher(Launcher),
 }
 
 impl JobKind {
@@ -92,6 +91,7 @@ impl JobKind {
             Self::UpgradeOs | Self::UpdateFlatpak | Self::Rollback | Self::ResetLayers => LogTarget::Updates,
             Self::Recipe(i) => LogTarget::Recipe(*i),
             Self::Install(_) => LogTarget::Gaming,
+            Self::InstallLauncher(_) | Self::UninstallLauncher(_) => LogTarget::Launchers,
         }
     }
 }
@@ -114,10 +114,10 @@ enum RunState {
 impl RunState {
     fn badge(self, lang: Lang) -> (BadgeKind, String) {
         match self {
-            Self::Idle => (BadgeKind::Idle, lang.pick("Ready", "Hazır").into()),
-            Self::Running => (BadgeKind::Info, lang.pick("Running", "Çalışıyor").into()),
-            Self::Succeeded => (BadgeKind::Ok, lang.pick("Done", "Tamamlandı").into()),
-            Self::Failed(code) => (BadgeKind::Err, format!("{} ({code})", lang.pick("Failed", "Başarısız"))),
+            Self::Idle => (BadgeKind::Idle, lang.t("common.ready").into()),
+            Self::Running => (BadgeKind::Info, lang.t("common.running").into()),
+            Self::Succeeded => (BadgeKind::Ok, lang.t("hub.main.done").into()),
+            Self::Failed(code) => (BadgeKind::Err, format!("{} ({code})", lang.t("hub.main.failed"))),
         }
     }
 }
@@ -155,6 +155,13 @@ pub enum Message {
     ClearLog(LogTarget),
     ToggleComponent(Component, bool),
     ComponentToggled(Component, Result<String, String>),
+    RefreshLaunchers,
+    LaunchersLoaded(Result<Statuses, String>),
+    LauncherDataLoaded(DataSizes),
+    WidevineLoaded(Option<CdmVersion>),
+    RemoveWidevine,
+    /// The installed version after an install (`Some`) or removal (`None`).
+    WidevineDone(Result<Option<CdmVersion>, String>),
     Reboot,
     RebootRequested(Result<(), String>),
     DismissNotice,
@@ -200,6 +207,22 @@ pub struct App {
     gaming_busy: Option<Component>,
     gaming_log: LogBuffer,
     gaming_log_open: bool,
+
+    // Game launchers
+    /// `None` until the Apps & Gaming tab is first opened and read.
+    launchers: Option<Result<Statuses, String>>,
+    /// `None` while measuring.
+    launcher_data: Option<DataSizes>,
+    launcher_log: LogBuffer,
+    launcher_log_open: bool,
+    /// The uninstall confirmation's title, which names the app.
+    uninstall_title: String,
+
+    // Widevine for Kōon Browser
+    /// `None` while checking; then the installed version, if any.
+    widevine: Option<Option<CdmVersion>>,
+    widevine_busy: bool,
+    widevine_error: Option<String>,
 }
 
 impl App {
@@ -209,7 +232,7 @@ impl App {
         let recipes = RECIPES
             .iter()
             .map(|_| RecipeCard {
-                available: Err(lang.pick("Checking…", "Denetleniyor…").into()),
+                available: Err(lang.t("hub.main.checking").into()),
                 doc: None,
                 state: RunState::Idle,
                 log: LogBuffer::default(),
@@ -247,6 +270,14 @@ impl App {
             gaming_busy: None,
             gaming_log: LogBuffer::default(),
             gaming_log_open: false,
+            launchers: None,
+            launcher_data: None,
+            launcher_log: LogBuffer::default(),
+            launcher_log_open: false,
+            uninstall_title: String::new(),
+            widevine: None,
+            widevine_busy: false,
+            widevine_error: None,
         };
 
         let boot = Task::batch([
@@ -257,6 +288,7 @@ impl App {
             Task::perform(backend::check_updates(tools), |c| Message::UpdatesChecked(Box::new(c))),
             Task::perform(backend::koon_recipes(), Message::RecipesLoaded),
             Task::perform(backend::gaming_status(tools), Message::GamingLoaded),
+            Task::perform(widevine::installed_version(cdm_root()), Message::WidevineLoaded),
         ]);
         (app, boot)
     }
@@ -272,7 +304,7 @@ impl App {
                 Subscription::run_with((job.id, job.spec.clone()), backend::job_stream).map(Message::Job),
             );
         }
-        if self.job.is_some() || self.checking || self.gaming_busy.is_some() {
+        if self.job.is_some() || self.checking || self.gaming_busy.is_some() || self.widevine_busy {
             subs.push(iced::time::every(SPINNER_INTERVAL).map(|_| Message::Spin));
         }
         subs.push(koon_ui::accent_subscription().map(Message::Accent));
@@ -283,6 +315,7 @@ impl App {
         match target {
             LogTarget::Updates => (&mut self.updates_log, &mut self.updates_log_open),
             LogTarget::Gaming => (&mut self.gaming_log, &mut self.gaming_log_open),
+            LogTarget::Launchers => (&mut self.launcher_log, &mut self.launcher_log_open),
             LogTarget::Recipe(i) => {
                 let card = &mut self.recipes[i];
                 (&mut card.log, &mut card.log_open)
@@ -294,7 +327,12 @@ impl App {
         match kind {
             JobKind::UpdateFlatpak => self.flatpak_state = state,
             JobKind::Recipe(i) => self.recipes[*i].state = state,
-            JobKind::UpgradeOs | JobKind::Rollback | JobKind::ResetLayers | JobKind::Install(_) => {}
+            JobKind::UpgradeOs
+            | JobKind::Rollback
+            | JobKind::ResetLayers
+            | JobKind::Install(_)
+            | JobKind::InstallLauncher(_)
+            | JobKind::UninstallLauncher(_) => {}
         }
     }
 
@@ -361,6 +399,8 @@ impl App {
             JobKind::ResetLayers => Failure::LayerResetFailed,
             JobKind::Recipe(i) => Failure::RecipeFailed { recipe: RECIPES[*i].name.to_owned() },
             JobKind::Install(c) => Failure::InstallFailed { component: c.label().to_owned() },
+            JobKind::InstallLauncher(l) => Failure::InstallFailed { component: l.label().to_owned() },
+            JobKind::UninstallLauncher(l) => Failure::UninstallFailed { component: l.label().to_owned() },
         };
         let log = self.job_output.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
         let payload = Payload { failure, exit_code: Some(code), log };
@@ -424,15 +464,11 @@ impl App {
                     let found = parsed.as_ref().and_then(|rs| rs.iter().find(|r| r.name == def.name));
                     card.doc = found.and_then(|r| r.doc.clone());
                     card.available = if !self.tools.ujust {
-                        Err(self.lang.pick("`ujust` is not installed", "`ujust` kurulu değil").to_owned())
+                        Err(self.lang.t("hub.main.ujust_is_not_installed").to_owned())
                     } else if parsed.is_none() {
-                        Err(format!("{KOON_JUSTFILE} {}", self.lang.pick("not found", "bulunamadı")))
+                        Err(format!("{KOON_JUSTFILE} {}", self.lang.t("hub.main.not_found")))
                     } else if found.is_none() {
-                        Err(format!(
-                            "`{}` {} {KOON_JUSTFILE}",
-                            def.name,
-                            self.lang.pick("is not in", "şu dosyada yok:")
-                        ))
+                        Err(format!("`{}` {} {KOON_JUSTFILE}", def.name, self.lang.t("hub.main.is_not_in")))
                     } else {
                         Ok(())
                     };
@@ -448,6 +484,19 @@ impl App {
             }
             Message::SelectTab(tab) => {
                 self.tab = tab;
+                // Measuring app data takes a while, so only when it is shown.
+                if tab == Tab::Apps && self.launchers.is_none() {
+                    return self.load_launchers();
+                }
+                Task::none()
+            }
+            Message::RefreshLaunchers => self.load_launchers(),
+            Message::LaunchersLoaded(statuses) => {
+                self.launchers = Some(statuses);
+                Task::none()
+            }
+            Message::LauncherDataLoaded(sizes) => {
+                self.launcher_data = Some(sizes);
                 Task::none()
             }
             Message::StageUpdate => {
@@ -461,6 +510,10 @@ impl App {
             }
             Message::Ask(confirm) => {
                 if self.job.is_none() {
+                    if let Confirm::UninstallLauncher(l) = confirm {
+                        self.uninstall_title =
+                            self.lang.tf("hub.launchers.uninstall_title", &[("name", l.label())]);
+                    }
                     self.confirm = Some(confirm);
                 }
                 Task::none()
@@ -473,6 +526,15 @@ impl App {
                 Some(Confirm::Rollback) => self.start(JobKind::Rollback),
                 Some(Confirm::ResetLayers) => self.start(JobKind::ResetLayers),
                 Some(Confirm::Recipe(i)) => self.start(JobKind::Recipe(i)),
+                Some(Confirm::UninstallLauncher(l)) => self.start(JobKind::UninstallLauncher(l)),
+                Some(Confirm::InstallWidevine) => {
+                    if self.widevine_busy {
+                        return Task::none();
+                    }
+                    self.widevine_busy = true;
+                    self.widevine_error = None;
+                    Task::perform(widevine::install(cdm_root()), |r| Message::WidevineDone(r.map(Some)))
+                }
                 None => Task::none(),
             },
             Message::Start(kind) => {
@@ -533,6 +595,40 @@ impl App {
                 }
                 Task::perform(backend::gaming_status(self.tools), Message::GamingLoaded)
             }
+            Message::WidevineLoaded(version) => {
+                self.widevine = Some(version);
+                Task::none()
+            }
+            Message::RemoveWidevine => {
+                if self.widevine_busy {
+                    return Task::none();
+                }
+                self.widevine_busy = true;
+                self.widevine_error = None;
+                Task::perform(widevine::remove(cdm_root()), |r| Message::WidevineDone(r.map(|()| None)))
+            }
+            Message::WidevineDone(result) => {
+                self.widevine_busy = false;
+                match result {
+                    Ok(version) => {
+                        let text = match &version {
+                            Some(v) => format!(
+                                "{} {v}. {}",
+                                self.lang.t("hub.main.widevine_installed"),
+                                self.lang.t("hub.main.restart_koon_browser_to_use")
+                            ),
+                            None => self.lang.t("hub.main.widevine_removed_koon_browser_stops").to_owned(),
+                        };
+                        self.notice = Some((BadgeKind::Ok, text));
+                        self.widevine = Some(version);
+                    }
+                    Err(err) => {
+                        tracing::warn!("Widevine: {err}");
+                        self.widevine_error = Some(err);
+                    }
+                }
+                Task::none()
+            }
             Message::Reboot => Task::perform(backend::reboot(), Message::RebootRequested),
             Message::RebootRequested(result) => {
                 if let Err(err) = result {
@@ -565,7 +661,20 @@ impl App {
                 card.available.is_ok().then(|| RECIPES[*i].command())
             }
             JobKind::Install(c) => backend::install_command(*c, self.tools),
+            JobKind::InstallLauncher(l) => self.tools.flatpak.then(|| l.install_command()),
+            JobKind::UninstallLauncher(l) => {
+                let status = &self.launchers.as_ref()?.as_ref().ok()?[l.index()];
+                status.installations.first().filter(|_| self.tools.flatpak).map(|i| l.uninstall_command(i))
+            }
         }
+    }
+
+    fn load_launchers(&mut self) -> Task<Message> {
+        self.launcher_data = None;
+        Task::batch([
+            Task::perform(launchers::statuses(self.tools.flatpak), Message::LaunchersLoaded),
+            Task::perform(launchers::data_sizes(), Message::LauncherDataLoaded),
+        ])
     }
 
     fn finish_job(&mut self, kind: &JobKind, code: i32) -> Task<Message> {
@@ -589,10 +698,7 @@ impl App {
         if cancelled {
             // Closing the password prompt is a decision, not an error.
             self.queue.clear();
-            let text = self.lang.pick(
-                "Cancelled. Nothing was changed by the last step.",
-                "İptal edildi. Son adım hiçbir şeyi değiştirmedi.",
-            );
+            let text = self.lang.t("hub.main.cancelled_nothing_was_changed_by");
             self.notice = Some((BadgeKind::Idle, text.to_owned()));
         } else if code != 0 {
             tasks.push(self.raise_alert(kind, code));
@@ -603,17 +709,20 @@ impl App {
                     self.stage = None;
                 }
                 JobKind::ResetLayers => {
-                    let text = self.lang.pick(
-                        "Layered packages removed. Reboot to finish.",
-                        "Katmanlı paketler kaldırıldı. Tamamlamak için yeniden başlatın.",
-                    );
+                    let text = self.lang.t("hub.main.layered_packages_removed_reboot_to");
                     self.notice = Some((BadgeKind::Warn, text.to_owned()));
                 }
-                JobKind::Install(c) if *c != Component::Steam => {
+                JobKind::Install(c) => {
                     self.notice = Some((
                         BadgeKind::Warn,
-                        format!("{} was layered onto the OS image — reboot to start using it.", c.label()),
+                        self.lang.tf("hub.main.component_layered_reboot", &[("name", c.label())]),
                     ));
+                }
+                // Its login entry would now start nothing.
+                JobKind::UninstallLauncher(Launcher::Steam) => {
+                    tasks.push(Task::perform(backend::remove_flatpak_steam_autostart(), |()| {
+                        Message::RefreshGaming
+                    }));
                 }
                 _ => {}
             }
@@ -621,8 +730,13 @@ impl App {
 
         tasks.push(self.start_next());
         if self.job.is_none() {
-            if matches!(kind, JobKind::Recipe(_) | JobKind::Install(_)) {
+            let launcher = matches!(kind, JobKind::InstallLauncher(_) | JobKind::UninstallLauncher(_));
+            if launcher || matches!(kind, JobKind::Recipe(_) | JobKind::Install(_)) {
                 tasks.push(Task::done(Message::RefreshGaming));
+                // Recipes install launchers too.
+                if self.launchers.is_some() {
+                    tasks.push(Task::done(Message::RefreshLaunchers));
+                }
             }
             tasks.push(Task::done(Message::CheckUpdates));
         }
@@ -666,20 +780,20 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let ipc_badge = if self.ipc.is_active() {
-            status_badge(BadgeKind::Ok, "Panel link")
+            status_badge(BadgeKind::Ok, self.lang.t("hub.main.panel_link"))
         } else {
-            status_badge(BadgeKind::Idle, "IPC offline")
+            status_badge(BadgeKind::Idle, self.lang.t("hub.main.ipc_offline"))
         };
         let header = row![
-            column![title("Kōon Hub"), caption("Updates, setup recipes and gaming")].spacing(2),
+            column![title("Kōon Hub"), caption(self.lang.t("hub.main.subtitle"))].spacing(2),
             space::horizontal(),
             ipc_badge,
         ]
         .align_y(Alignment::Center);
         let tabs = segmented(
             &[
-                (Tab::Maintenance, self.lang.pick("System & Maintenance", "Sistem & Bakım")),
-                (Tab::Apps, self.lang.pick("Apps & Gaming", "Uygulamalar ve Oyun")),
+                (Tab::Maintenance, self.lang.t("hub.main.system_maintenance")),
+                (Tab::Apps, self.lang.t("hub.main.apps_gaming")),
             ],
             Some(self.tab),
             true,
@@ -692,7 +806,11 @@ impl App {
         }
         page = match self.tab {
             Tab::Maintenance => self.maintenance_tab(page),
-            Tab::Apps => page.push(self.apps_card()).push(self.gaming_card()),
+            Tab::Apps => page
+                .push(self.apps_card())
+                .push(self.launchers_card())
+                .push(self.gaming_card())
+                .push(self.widevine_card()),
         };
 
         let base = scrollable(container(page).padding(spacing::XL).width(Length::Fill))
@@ -706,30 +824,35 @@ impl App {
         let lang = self.lang;
         let (title, message, accept) = match confirm {
             Confirm::Rollback => (
-                lang.pick("Go back to the previous version?", "Önceki sürüme dönülsün mü?"),
+                lang.t("common.go_back_to_previous_version"),
                 rollback_explanation(lang),
-                lang.pick("Roll Back", "Geri Al"),
+                lang.t("common.roll_back"),
             ),
             Confirm::ResetLayers => (
-                lang.pick("Remove layered packages?", "Katmanlı paketler kaldırılsın mı?"),
-                lang.pick(
-                    "Every package added with rpm-ostree is removed at the next reboot. Updates through \
-                     bootc work again afterwards.",
-                    "rpm-ostree ile eklenen tüm paketler bir sonraki açılışta kaldırılır. Ardından \
-                     bootc güncellemeleri yeniden çalışır.",
-                ),
-                lang.pick("Remove", "Kaldır"),
+                lang.t("hub.main.remove_layered_packages"),
+                lang.t("hub.main.every_package_added_with_rpm"),
+                lang.t("hub.main.remove"),
             ),
             Confirm::Recipe(i) => (
                 RECIPES[i].title.get(lang),
                 RECIPES[i].confirm.map_or("", |c| c.get(lang)),
-                lang.pick("Continue", "Devam Et"),
+                lang.t("hub.main.continue"),
+            ),
+            Confirm::InstallWidevine => (
+                lang.t("hub.main.install_widevine"),
+                lang.t("hub.main.widevine_is_closed_source_module"),
+                lang.t("hub.main.download_and_install"),
+            ),
+            Confirm::UninstallLauncher(_) => (
+                self.uninstall_title.as_str(),
+                lang.t("hub.launchers.uninstall_message"),
+                lang.t("hub.launchers.uninstall"),
             ),
         };
         confirm_card(
             title,
             message,
-            lang.pick("Cancel", "Vazgeç"),
+            lang.t("common.cancel"),
             accept,
             Message::ConfirmDismissed,
             Message::Confirmed,
@@ -741,51 +864,73 @@ impl App {
     }
 
     fn updates_log_view(&self) -> Element<'_, Message> {
-        log_viewer(
-            &self.updates_log,
-            self.updates_log_open,
-            Message::ToggleLog(LogTarget::Updates),
-            Some(Message::ClearLog(LogTarget::Updates)),
-        )
+        self.log_view(&self.updates_log, self.updates_log_open, LogTarget::Updates)
+    }
+
+    /// A log drawer in the hub's language.
+    fn log_view<'a>(&self, log: &'a LogBuffer, open: bool, target: LogTarget) -> Element<'a, Message> {
+        let lang = self.lang;
+        let labels = LogLabels {
+            summary: match log.len() {
+                0 => lang.t("hub.log.output").to_owned(),
+                n => lang.plural("hub.log.output_lines", n as u64, &[]),
+            },
+            clear: lang.t("hub.log.clear").to_owned(),
+            hidden: lang.plural("hub.log.hidden_lines", log.hidden() as u64, &[]),
+            empty: lang.t("hub.log.empty").to_owned(),
+        };
+        log_viewer_with(log, open, Message::ToggleLog(target), Some(Message::ClearLog(target)), labels)
     }
 
     fn apps_card(&self) -> Element<'_, Message> {
+        let lang = self.lang;
         let status = self.system_status();
         let idle = self.job.is_none();
         let pending = status.pending_flatpak_updates;
 
         let badge = if self.checking {
-            status_badge(BadgeKind::Info, format!("{} Checking", spinner(self.spin)))
+            status_badge(
+                BadgeKind::Info,
+                format!("{} {}", spinner(self.spin), lang.t("hub.maintenance.checking")),
+            )
         } else if pending > 0 {
-            status_badge(BadgeKind::Info, format!("{pending} update{}", if pending == 1 { "" } else { "s" }))
+            status_badge(BadgeKind::Info, lang.plural("hub.main.updates_pending", pending.into(), &[]))
         } else if self.last_checked.is_some() {
-            status_badge(BadgeKind::Ok, "Up to date")
+            status_badge(BadgeKind::Ok, lang.t("hub.main.up_to_date"))
         } else {
-            status_badge(BadgeKind::Idle, "Not checked")
+            status_badge(BadgeKind::Idle, lang.t("hub.main.not_checked"))
         };
 
         let (fp_detail, fp_badge) = match &self.flatpak {
-            _ if !self.tools.flatpak => {
-                ("flatpak not found".to_owned(), status_badge(BadgeKind::Idle, "Unavailable"))
-            }
-            None => ("Checking remotes…".to_owned(), status_badge(BadgeKind::Idle, "…")),
-            Some(Err(err)) => (err.clone(), status_badge(BadgeKind::Err, "Error")),
-            Some(Ok(ids)) if ids.is_empty() => {
-                ("All apps and runtimes are current".to_owned(), status_badge(BadgeKind::Ok, "Up to date"))
-            }
+            _ if !self.tools.flatpak => (
+                lang.t("hub.main.flatpak_not_found").to_owned(),
+                status_badge(BadgeKind::Idle, lang.t("hub.maintenance.unavailable")),
+            ),
+            None => (lang.t("hub.main.checking_remotes").to_owned(), status_badge(BadgeKind::Idle, "…")),
+            Some(Err(err)) => (err.clone(), status_badge(BadgeKind::Err, lang.t("hub.maintenance.error"))),
+            Some(Ok(ids)) if ids.is_empty() => (
+                lang.t("hub.main.all_apps_current").to_owned(),
+                status_badge(BadgeKind::Ok, lang.t("hub.main.up_to_date")),
+            ),
             Some(Ok(ids)) => {
                 let mut preview = ids.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(", ");
                 if ids.len() > 3 {
-                    preview.push_str(&format!(" +{} more", ids.len() - 3));
+                    let more = (ids.len() - 3).to_string();
+                    preview.push_str(&lang.tf("hub.main.and_more", &[("more", &more)]));
                 }
-                (preview, status_badge(BadgeKind::Info, format!("{} pending", ids.len())))
+                let count = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+                (preview, status_badge(BadgeKind::Info, lang.plural("hub.main.updates_pending", count, &[])))
             }
         };
 
         let item = container(
-            row![column![body("Flatpak apps"), caption(fp_detail)].spacing(2), space::horizontal(), fp_badge]
-                .spacing(spacing::MD)
-                .align_y(Alignment::Center),
+            row![
+                column![body(lang.t("hub.main.flatpak_apps")), caption(fp_detail)].spacing(2),
+                space::horizontal(),
+                fp_badge
+            ]
+            .spacing(spacing::MD)
+            .align_y(Alignment::Center),
         )
         .padding([10, 14])
         .style(theme::panel);
@@ -793,16 +938,16 @@ impl App {
         let flatpaking = matches!(self.job, Some(Job { kind: JobKind::UpdateFlatpak, .. }));
         let actions = row![
             ghost_button(
-                "Check for updates",
+                lang.t("hub.main.check_for_updates"),
                 (idle && !self.checking).then_some(Message::CheckUpdates),
                 self.busy_frame(self.checking)
             ),
             space::horizontal(),
             if flatpaking {
-                ghost_button("Updating apps", None, self.busy_frame(true))
+                ghost_button(lang.t("hub.maintenance.updating_apps"), None, self.busy_frame(true))
             } else {
                 accent_button(
-                    "Update Flatpaks",
+                    lang.t("hub.main.update_flatpaks"),
                     (idle
                         && self.tools.flatpak
                         && (pending > 0 || self.flatpak.is_none() || matches!(self.flatpak, Some(Err(_)))))
@@ -816,21 +961,68 @@ impl App {
         let mut content = column![item].spacing(spacing::SM);
         if let RunState::Failed(code) = self.flatpak_state {
             content = content.push(
-                caption(format!("Flatpak update failed with exit code {code} — see output below."))
+                caption(lang.tf("hub.main.flatpak_update_failed", &[("code", &code.to_string())]))
                     .color(theme::DANGER),
             );
         }
         content = content.push(actions).push(self.updates_log_view());
 
-        glass_card_with("App Updates", Some(badge), content)
+        glass_card_with(lang.t("hub.main.app_updates"), Some(badge), content)
+    }
+
+    fn widevine_card(&self) -> Element<'_, Message> {
+        let lang = self.lang;
+        let (badge, detail) = match &self.widevine {
+            None => (status_badge(BadgeKind::Idle, "…"), String::new()),
+            Some(Some(v)) => (
+                status_badge(BadgeKind::Ok, lang.t("hub.main.installed")),
+                format!("{} {v}", lang.t("hub.main.version")),
+            ),
+            Some(None) => (
+                status_badge(BadgeKind::Idle, lang.t("hub.main.not_installed")),
+                lang.t("hub.main.not_included_with_koon_os").to_owned(),
+            ),
+        };
+        let idle = !self.widevine_busy;
+        let button: Element<'_, Message> = match &self.widevine {
+            _ if self.widevine_busy => ghost_button(lang.t("hub.main.working"), None, Some(self.spin)).into(),
+            Some(Some(_)) => {
+                ghost_button(lang.t("hub.main.remove"), idle.then_some(Message::RemoveWidevine), None).into()
+            }
+            _ => accent_button(
+                lang.t("hub.main.install_widevine_button"),
+                (idle && self.tools.curl && self.job.is_none())
+                    .then_some(Message::Ask(Confirm::InstallWidevine)),
+            )
+            .into(),
+        };
+        let item = container(
+            row![column![body("Widevine"), caption(detail)].spacing(2), space::horizontal(), button]
+                .spacing(spacing::MD)
+                .align_y(Alignment::Center),
+        )
+        .padding([10, 14])
+        .style(theme::panel);
+
+        let mut content =
+            column![caption(lang.t("hub.main.koon_browser_plays_most_web")), item].spacing(spacing::SM);
+        if !self.tools.curl {
+            content = content.push(caption(lang.t("hub.main.curl_is_not_installed")).color(theme::DANGER));
+        }
+        if let Some(err) = &self.widevine_error {
+            content = content
+                .push(caption(format!("{} {err}", lang.t("hub.main.failed_prefix"))).color(theme::DANGER));
+        }
+        glass_card_with(lang.t("hub.main.media_drm_support"), Some(badge), content)
     }
 
     fn gaming_card(&self) -> Element<'_, Message> {
+        let lang = self.lang;
         let Some(status) = &self.gaming else {
             return glass_card_with(
-                "Gaming Stack",
-                Some(status_badge(BadgeKind::Idle, "Detecting…")),
-                caption("Detecting installed components…"),
+                lang.t("hub.main.gaming_stack"),
+                Some(status_badge(BadgeKind::Idle, lang.t("hub.main.detecting"))),
+                caption(lang.t("hub.main.detecting_components")),
             );
         };
         let idle = self.job.is_none();
@@ -842,18 +1034,22 @@ impl App {
 
             let mut extras: Vec<Element<'_, Message>> = Vec::new();
             match s.install {
+                // Steam is installed from its card under Game Launchers.
+                Install::Missing if c == Component::Steam => {
+                    extras.push(status_badge(BadgeKind::Idle, lang.t("hub.main.not_installed")));
+                }
                 // Layering onto a bootc image would stop its updates.
-                Install::Missing if self.tools.bootc && c != Component::Steam => {
-                    extras.push(status_badge(BadgeKind::Idle, "Not in system image"));
+                Install::Missing if self.tools.bootc => {
+                    extras.push(status_badge(BadgeKind::Idle, lang.t("hub.main.not_in_system_image")));
                 }
                 Install::Missing => {
-                    extras.push(status_badge(BadgeKind::Warn, "Not installed"));
+                    extras.push(status_badge(BadgeKind::Warn, lang.t("hub.main.not_installed")));
                     let can_install = backend::install_command(c, self.tools).is_some();
                     extras.push(if installing {
-                        ghost_button("Installing", None, Some(self.spin)).into()
+                        ghost_button(lang.t("hub.main.installing"), None, Some(self.spin)).into()
                     } else {
                         accent_button(
-                            "Install",
+                            lang.t("hub.main.install"),
                             (idle && can_install).then_some(Message::Start(JobKind::Install(c))),
                         )
                         .into()
@@ -862,19 +1058,19 @@ impl App {
                 install => {
                     let via = match install {
                         Install::Flatpak => "Flatpak",
-                        Install::System if self.tools.bootc => "Built-in",
-                        _ => "Installed",
+                        Install::System if self.tools.bootc => lang.t("hub.main.built_in"),
+                        _ => lang.t("hub.main.installed"),
                     };
                     extras.push(status_badge(BadgeKind::Ok, via));
                     let (kind, label) = match (c, s.running) {
-                        (Component::Steam, true) => (BadgeKind::Ok, "Running"),
-                        (Component::Steam, false) => (BadgeKind::Idle, "Not running"),
-                        (Component::GameMode, true) => (BadgeKind::Ok, "Active"),
-                        (Component::GameMode, false) => (BadgeKind::Idle, "On demand"),
-                        (Component::MangoHud, true) => (BadgeKind::Ok, "Global"),
-                        (Component::MangoHud, false) => (BadgeKind::Idle, "Per game"),
+                        (Component::Steam, true) => (BadgeKind::Ok, "common.running"),
+                        (Component::Steam, false) => (BadgeKind::Idle, "hub.main.not_running"),
+                        (Component::GameMode, true) => (BadgeKind::Ok, "hub.main.active"),
+                        (Component::GameMode, false) => (BadgeKind::Idle, "hub.main.on_demand"),
+                        (Component::MangoHud, true) => (BadgeKind::Ok, "hub.main.global"),
+                        (Component::MangoHud, false) => (BadgeKind::Idle, "hub.main.per_game"),
                     };
-                    extras.push(status_badge(kind, label));
+                    extras.push(status_badge(kind, lang.t(label)));
                 }
             }
             if busy {
@@ -886,7 +1082,7 @@ impl App {
                 && (c != Component::GameMode || self.tools.systemctl);
             let on_toggle = can_toggle.then_some(move |on| Message::ToggleComponent(c, on));
 
-            container(toggle_row(c.label(), c.toggle_description(), extras, s.enabled, on_toggle))
+            container(toggle_row(c.label(), lang.t(c.toggle_description()), extras, s.enabled, on_toggle))
                 .padding([10, 14])
                 .style(theme::panel)
                 .into()
@@ -894,24 +1090,27 @@ impl App {
 
         let installed = Component::ALL.iter().filter(|c| status.get(**c).install != Install::Missing).count();
         let badge = if installed == Component::ALL.len() {
-            status_badge(BadgeKind::Ok, "Ready")
+            status_badge(BadgeKind::Ok, lang.t("common.ready"))
         } else {
-            status_badge(BadgeKind::Warn, format!("{installed}/{} installed", Component::ALL.len()))
+            let (installed, all) = (installed.to_string(), Component::ALL.len().to_string());
+            status_badge(
+                BadgeKind::Warn,
+                lang.tf("hub.main.n_of_m_installed", &[("installed", &installed), ("all", &all)]),
+            )
         };
 
         let content = column(rows)
             .spacing(spacing::SM)
             .push(row![
-                ghost_button("Refresh", (self.gaming_busy.is_none()).then_some(Message::RefreshGaming), None),
+                ghost_button(
+                    lang.t("hub.main.refresh"),
+                    (self.gaming_busy.is_none()).then_some(Message::RefreshGaming),
+                    None
+                ),
                 space::horizontal(),
             ])
-            .push(log_viewer(
-                &self.gaming_log,
-                self.gaming_log_open,
-                Message::ToggleLog(LogTarget::Gaming),
-                Some(Message::ClearLog(LogTarget::Gaming)),
-            ));
-        glass_card_with("Gaming Stack", Some(badge), content)
+            .push(self.log_view(&self.gaming_log, self.gaming_log_open, LogTarget::Gaming));
+        glass_card_with(lang.t("hub.main.gaming_stack"), Some(badge), content)
     }
 }
 
@@ -923,7 +1122,7 @@ fn unix_now() -> u64 {
 mod tests {
     use super::*;
     use crate::bootc::Image;
-    use crate::test_support::{assert_shows, click, snapshot};
+    use crate::test_support::{assert_shows, click, shows, snapshot};
     use iced::Size;
 
     /// A hub on a simulated bootc system with no job running.
@@ -1056,14 +1255,40 @@ mod tests {
         });
         assert_shows(app.view(), size, "Built-in");
         assert_shows(app.view(), size, "Not in system image");
-        assert!(
-            iced_test::simulator::Simulator::with_size(Default::default(), size, app.view())
-                .find("Install")
-                .is_err()
-        );
+        assert!(!shows(app.view(), size, "Install"));
         snapshot(app.view(), size, &app.theme(), "hub-gaming-builtin");
         let _ = app.update(Message::Start(JobKind::Install(Component::MangoHud)));
         assert_eq!(running(&app), None);
+    }
+
+    #[test]
+    fn widevine_card_asks_then_reports() {
+        let size = Size::new(960.0, 1500.0);
+        let mut app = app();
+        app.tab = Tab::Apps;
+        app.tools.curl = true;
+        let _ = app.update(Message::WidevineLoaded(None));
+        assert_shows(app.view(), size, "Media & DRM Support");
+        assert_shows(app.view(), size, "Not installed");
+        snapshot(app.view(), size, &app.theme(), "hub-widevine");
+
+        for message in click(app.view(), size, "Install Widevine") {
+            let _ = app.update(message);
+        }
+        assert_eq!(app.confirm, Some(Confirm::InstallWidevine));
+        assert_shows(app.view(), size, "Download and Install");
+
+        app.confirm = None;
+        app.widevine_busy = true;
+        let version = CdmVersion::parse("4.10.3112.0");
+        let _ = app.update(Message::WidevineDone(Ok(version.clone())));
+        assert!(!app.widevine_busy);
+        assert_eq!(app.widevine, Some(version));
+        assert_shows(app.view(), size, "Version 4.10.3112.0");
+        assert_shows(app.view(), size, "Remove");
+
+        let _ = app.update(Message::WidevineDone(Err("the download does not match its SHA-512".into())));
+        assert_shows(app.view(), size, "Failed: the download does not match its SHA-512");
     }
 
     #[test]

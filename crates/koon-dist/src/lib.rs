@@ -1,10 +1,14 @@
 //! Release manifest for the Kōon apps.
 //!
 //! The single source of truth for what ships: the six binaries, their
-//! desktop entries, the autostart entries and the release tarball layout.
+//! desktop entries and icons, the autostart entries and the release tarball
+//! layout.
 //! Tests check `assets/`, the `Makefile`, the workspace and the release
 //! workflow against it, and `make dist-check` compares the built tarball
 //! with [`tarball_entries`] (printed by this crate's binary).
+//!
+//! `koon-browser` is released on its own (tags `browser-v*`, its own tarball):
+//! [`browser_tarball_entries`] lists that archive (`koon-dist --browser`).
 
 use std::collections::BTreeMap;
 
@@ -38,15 +42,67 @@ pub const AUTOSTART: [(&str, &str); 3] = [
 /// Top-level directory (and file stem) of the release archive.
 pub const DIST_NAME: &str = "koon-apps-linux-x86_64";
 
+/// Where scalable icons go, under `share/` in a prefix and the tarball.
+pub const ICON_DIR: &str = "share/icons/hicolor/scalable/apps";
+
 /// Every file in the release tarball, as `tar -t` lists it, sorted.
 pub fn tarball_entries() -> Vec<String> {
     let mut entries: Vec<String> = APPS
         .iter()
         .map(|a| format!("{DIST_NAME}/bin/{}", a.binary))
         .chain(APPS.iter().map(|a| format!("{DIST_NAME}/share/applications/{}.desktop", a.app_id)))
+        .chain(APPS.iter().map(|a| format!("{DIST_NAME}/{ICON_DIR}/{}.svg", a.app_id)))
         .chain(AUTOSTART.iter().map(|(id, _)| format!("{DIST_NAME}/etc/xdg/autostart/{id}.desktop")))
         .chain(["LICENSE", "install.sh"].map(|f| format!("{DIST_NAME}/{f}")))
         .collect();
+    entries.sort();
+    entries
+}
+
+/// Top-level directory (and file stem) of the koon-browser release archive.
+pub const BROWSER_DIST_NAME: &str = "koon-browser-linux-x86_64";
+
+/// The browser's desktop file id, Wayland `app_id` and icon name.
+pub const BROWSER_APP_ID: &str = "org.koon.Browser";
+
+/// Chromium UI languages shipped (`locales/<name>.pak`). Chromium falls back
+/// to `en-US` for the others.
+pub const BROWSER_LOCALES: [&str; 8] = ["de", "en-US", "es", "es-419", "fr", "ja", "ru", "tr"];
+
+/// The browser's CEF runtime files in `usr/lib/koon-browser/`, besides the
+/// binary and `locales/`.
+pub const BROWSER_RUNTIME: [&str; 9] = [
+    "chrome_100_percent.pak",
+    "chrome_200_percent.pak",
+    "icudtl.dat",
+    "libcef.so",
+    "libvk_swiftshader.so",
+    "libvulkan.so.1",
+    "resources.pak",
+    "v8_context_snapshot.bin",
+    "vk_swiftshader_icd.json",
+];
+
+/// Every file in the koon-browser tarball, as `tar -t` lists it, sorted. The
+/// archive mirrors `/`: koon-os copies `usr/` as it is.
+pub fn browser_tarball_entries() -> Vec<String> {
+    let lib = "usr/lib/koon-browser";
+    let mut entries: Vec<String> = [
+        "usr/bin/koon-browser".to_owned(),
+        format!("{lib}/koon-browser"),
+        format!("{lib}/policies/managed/koon.json"),
+        format!("{lib}/policies/recommended/koon.json"),
+        format!("usr/share/applications/{BROWSER_APP_ID}.desktop"),
+        format!("usr/share/icons/hicolor/scalable/apps/{BROWSER_APP_ID}.svg"),
+        "usr/share/licenses/koon-browser/CREDITS.html".to_owned(),
+        "usr/share/licenses/koon-browser/LICENSE".to_owned(),
+        "usr/share/licenses/koon-browser/LICENSE.cef".to_owned(),
+    ]
+    .into_iter()
+    .chain(BROWSER_RUNTIME.iter().map(|f| format!("{lib}/{f}")))
+    .chain(BROWSER_LOCALES.iter().map(|l| format!("{lib}/locales/{l}.pak")))
+    .map(|f| format!("{BROWSER_DIST_NAME}/{f}"))
+    .collect();
     entries.sort();
     entries
 }
@@ -142,6 +198,7 @@ mod tests {
             assert_eq!(exec_binary(&e["Exec"]), app.binary, "{rel}: Exec");
             assert_eq!(e.get("TryExec").map(String::as_str), Some(app.binary), "{rel}: TryExec");
             assert_eq!(e["StartupWMClass"], app.app_id, "{rel}: StartupWMClass must equal the app_id");
+            assert_eq!(e["Icon"], app.app_id, "{rel}: Icon must be the app's own");
             assert!(e["Categories"].ends_with(';'), "{rel}: Categories must end with ';'");
             assert!(e.get("Keywords").is_none_or(|k| k.ends_with(';')), "{rel}: Keywords must end with ';'");
             assert_eq!(e.get("Terminal").map(String::as_str), Some("false"), "{rel}");
@@ -181,8 +238,30 @@ mod tests {
             let e = entry(&rel);
             assert_eq!(e["Exec"], command, "{rel}");
             assert_eq!(e.get("NoDisplay").map(String::as_str), Some("true"), "{rel}: must be NoDisplay");
-            assert!(APPS.iter().any(|a| a.binary == exec_binary(command)), "{rel}: unknown binary");
+            let app = APPS.iter().find(|a| a.binary == exec_binary(command));
+            let app = app.unwrap_or_else(|| panic!("{rel}: unknown binary"));
+            assert_eq!(e["Icon"], app.app_id, "{rel}: Icon");
         }
+    }
+
+    #[test]
+    fn every_app_has_a_scalable_icon_in_the_koon_palette() {
+        let suite = APPS.iter().map(|a| format!("assets/icons/hicolor/scalable/apps/{}.svg", a.app_id));
+        let browser = format!("apps/koon-browser/assets/{BROWSER_APP_ID}.svg");
+        for rel in suite.chain([browser]) {
+            let svg = read(&rel);
+            assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), "{rel}: not an SVG");
+            assert!(svg.contains("viewBox=\"0 0 128 128\""), "{rel}: viewBox");
+            for color in ["#0b0e17", "#38bdf8"] {
+                assert!(svg.contains(color), "{rel}: missing {color}");
+            }
+            // Icons must render on their own.
+            for external in ["<image", "<text", "href=\"http", "<script"] {
+                assert!(!svg.contains(external), "{rel}: {external}");
+            }
+        }
+        let files = std::fs::read_dir(root().join("assets/icons/hicolor/scalable/apps")).unwrap().count();
+        assert_eq!(files, APPS.len(), "one icon per app, no strays");
     }
 
     #[test]
@@ -197,6 +276,7 @@ mod tests {
         let manifest: Vec<&str> = APPS.iter().map(|a| a.binary).collect();
         assert_eq!(bins, manifest);
         assert!(makefile.contains(&format!("DIST_NAME  := {DIST_NAME}")), "Makefile DIST_NAME");
+        assert!(makefile.contains(&format!("ICON_DIR        := {ICON_DIR}")), "Makefile ICON_DIR");
         for target in ["build:", "dist:", "dist-check:", "install:", "uninstall:"] {
             assert!(makefile.lines().any(|l| l.starts_with(target)), "Makefile lacks {target}");
         }
@@ -224,7 +304,8 @@ mod tests {
     #[test]
     fn tarball_layout() {
         let entries = tarball_entries();
-        assert_eq!(entries.len(), APPS.len() * 2 + AUTOSTART.len() + 2);
+        assert_eq!(entries.len(), APPS.len() * 3 + AUTOSTART.len() + 2);
+        assert!(entries.contains(&format!("{DIST_NAME}/share/icons/hicolor/scalable/apps/org.koon.Hub.svg")));
         assert!(entries.contains(&format!("{DIST_NAME}/bin/koon-wall")));
         assert!(entries.contains(&format!("{DIST_NAME}/share/applications/org.koon.Clip.desktop")));
         assert!(entries.contains(&format!("{DIST_NAME}/etc/xdg/autostart/org.koon.Clip.Daemon.desktop")));
@@ -244,6 +325,50 @@ mod tests {
         assert!(workflow.contains("dist-check"));
         assert!(workflow.contains(&format!("{DIST_NAME}.tar.gz")));
         assert!(workflow.contains("body_path: .github/release-notes/${{ github.ref_name }}.md"));
+    }
+
+    #[test]
+    fn browser_desktop_entry() {
+        let rel = format!("apps/koon-browser/assets/{BROWSER_APP_ID}.desktop");
+        let file = parse_desktop(&read(&rel)).unwrap();
+        let e = &file["Desktop Entry"];
+        for key in ["Type", "Name", "Comment", "Exec", "Icon", "Categories", "StartupWMClass", "MimeType"] {
+            assert!(e.get(key).is_some_and(|v| !v.is_empty()), "{rel}: missing {key}");
+        }
+        assert_eq!(e["Exec"], "koon-browser %U");
+        assert_eq!(e.get("TryExec").map(String::as_str), Some("koon-browser"));
+        assert_eq!(e["StartupWMClass"], BROWSER_APP_ID);
+        assert_eq!(e["Icon"], BROWSER_APP_ID);
+        for key in ["Categories", "Keywords", "MimeType", "Actions"] {
+            assert!(e[key].ends_with(';'), "{rel}: {key} must end with ';'");
+        }
+        assert_eq!(file["Desktop Action new-window"]["Exec"], "koon-browser --new-window");
+        // Every translated language has a Name.
+        for lang in ["de", "es", "fr", "ja", "ru", "tr"] {
+            assert!(e.contains_key(&format!("Name[{lang}]")), "{rel}: Name[{lang}]");
+        }
+        assert!(root().join(format!("apps/koon-browser/assets/{BROWSER_APP_ID}.svg")).is_file());
+    }
+
+    #[test]
+    fn browser_tarball_layout() {
+        let entries = browser_tarball_entries();
+        assert_eq!(entries.len(), 9 + BROWSER_RUNTIME.len() + BROWSER_LOCALES.len());
+        assert!(entries.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+        assert!(entries.iter().all(|e| e.starts_with(&format!("{BROWSER_DIST_NAME}/usr/"))));
+        let makefile = read("Makefile");
+        let locales: Vec<&str> = makefile
+            .lines()
+            .find_map(|l| l.strip_prefix("BROWSER_LOCALES :="))
+            .expect("Makefile defines BROWSER_LOCALES :=")
+            .split_whitespace()
+            .collect();
+        assert_eq!(locales, BROWSER_LOCALES);
+        assert!(makefile.contains(&format!("BROWSER_DIST_NAME := {BROWSER_DIST_NAME}")));
+        for policy in ["managed", "recommended"] {
+            let json = read(&format!("apps/koon-browser/assets/policies/{policy}/koon.json"));
+            assert!(json.trim_start().starts_with('{') && json.trim_end().ends_with('}'), "{policy} policy");
+        }
     }
 
     #[test]

@@ -1,0 +1,44 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Browser
+Name[de]=Kōon Browser
+Name[es]=Navegador Kōon
+Name[fr]=Navigateur Kōon
+Name[ja]=Kōon ブラウザー
+Name[ru]=Браузер Kōon
+Name[tr]=Kōon Tarayıcı
+GenericName=Web Browser
+GenericName[de]=Webbrowser
+GenericName[es]=Navegador web
+GenericName[fr]=Navigateur web
+GenericName[ja]=ウェブブラウザー
+GenericName[ru]=Веб-браузер
+GenericName[tr]=Web Tarayıcısı
+Comment=Browse the web, with WebHID for keyboard and mouse configurators
+Comment[de]=Im Web surfen, mit WebHID für Tastatur- und Maus-Konfiguratoren
+Comment[es]=Navega por la web, con WebHID para configuradores de teclados y ratones
+Comment[fr]=Naviguer sur le Web, avec WebHID pour les configurateurs de claviers et de souris
+Comment[ja]=キーボードやマウスの設定ツール向けの WebHID に対応したウェブブラウザー
+Comment[ru]=Просмотр веб-страниц с WebHID для конфигураторов клавиатур и мышей
+Comment[tr]=Web'de gezinin; klavye ve fare yapılandırıcıları için WebHID desteğiyle
+Exec=koon-browser %U
+TryExec=koon-browser
+Icon=org.koon.Browser
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=web;browser;internet;chromium;webhid;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true
+StartupWMClass=org.koon.Browser
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[de]=Neues Fenster
+Name[es]=Nueva ventana
+Name[fr]=Nouvelle fenêtre
+Name[ja]=新しいウィンドウ
+Name[ru]=Новое окно
+Name[tr]=Yeni Pencere
+Exec=koon-browser --new-window

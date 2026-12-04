@@ -2,14 +2,16 @@
 
 use std::time::Duration;
 
+use koon_ipc::udisks::DriveFault;
 use koon_sys::{CommandSpec, run};
 use serde::{Deserialize, Serialize};
 
 use crate::bootc::{self, Engine};
 use crate::health::disk::{self, GIB};
 use crate::health::gpu::GpuCause;
-use crate::i18n::Lang;
+use crate::health::thermal::Sensor;
 use crate::recipes;
+use koon_i18n::Lang;
 
 const OS_UPDATE_UNIT: &str = "bootc-fetch-apply-updates.service";
 const JOURNAL_LINES: &str = "100";
@@ -49,6 +51,9 @@ pub enum Failure {
     InstallFailed {
         component: String,
     },
+    UninstallFailed {
+        component: String,
+    },
     LowDiskSpace {
         mount: String,
         free_bytes: u64,
@@ -57,6 +62,22 @@ pub enum Failure {
     },
     GpuDriver {
         cause: GpuCause,
+    },
+    Overheating {
+        sensor: Sensor,
+        celsius: u16,
+    },
+    MemoryPressure {
+        ram_percent: u8,
+        #[serde(default)]
+        swap_percent: Option<u8>,
+        /// The program using the most memory.
+        #[serde(default)]
+        largest: Option<String>,
+    },
+    DriveHealth {
+        model: String,
+        fault: DriveFault,
     },
 }
 
@@ -117,6 +138,8 @@ pub enum Action {
     RollbackOs,
     CleanCaches,
     OpenMaintenance,
+    PowerSaver,
+    OpenPerformance,
     EnrollKey,
     RebuildDriver,
     Dismiss,
@@ -136,7 +159,9 @@ impl Failure {
         match self {
             Self::UnitFailed { unit, .. } => Some(unit),
             Self::RecipeFailed { recipe } => Some(recipe),
-            Self::InstallFailed { component } => Some(component),
+            Self::InstallFailed { component } | Self::UninstallFailed { component } => Some(component),
+            Self::Overheating { sensor, .. } => Some(sensor.label()),
+            Self::DriveHealth { model, .. } => (!model.is_empty()).then_some(model.as_str()),
             Self::LowDiskSpace { mount, .. } => Some(mount),
             Self::GpuDriver { .. } => Some("NVIDIA"),
             _ => None,
@@ -145,143 +170,102 @@ impl Failure {
 
     /// A line with the measured values, if the failure has any.
     pub fn detail(&self, lang: Lang) -> Option<String> {
-        let Self::LowDiskSpace { mount, free_bytes, .. } = self else { return None };
-        let free = format!("{:.1} GB", *free_bytes as f64 / GIB as f64);
-        Some(match lang {
-            Lang::En => format!("Free space on {mount}: {free}"),
-            Lang::Tr => format!("{mount} üzerinde boş alan: {}", free.replace('.', ",")),
-        })
+        match self {
+            Self::LowDiskSpace { mount, free_bytes, .. } => {
+                let free = format!("{:.1} GB", *free_bytes as f64 / GIB as f64);
+                let args = [("mount", mount.as_str()), ("free", &lang.decimal(&free))];
+                Some(lang.tf("hub.alert.free_space_on", &args))
+            }
+            Self::Overheating { sensor, celsius } => {
+                let args = [("sensor", sensor.label()), ("celsius", &celsius.to_string())];
+                Some(lang.tf("hub.alert.temperature_now", &args))
+            }
+            Self::MemoryPressure { ram_percent, swap_percent, largest } => {
+                let ram = ram_percent.to_string();
+                let mut detail = match swap_percent {
+                    Some(swap) => {
+                        lang.tf("hub.alert.memory_usage", &[("ram", &ram), ("swap", &swap.to_string())])
+                    }
+                    None => lang.tf("hub.alert.memory_usage_no_swap", &[("ram", &ram)]),
+                };
+                if let Some(name) = largest {
+                    detail.push_str(" · ");
+                    detail.push_str(&lang.tf("hub.alert.largest_program", &[("name", name)]));
+                }
+                Some(detail)
+            }
+            Self::DriveHealth { model, .. } if !model.is_empty() => Some(model.clone()),
+            _ => None,
+        }
     }
 
     pub fn title(&self, lang: Lang) -> &'static str {
-        let (en, tr) = match self {
-            Self::OsUpdateFailed => ("System update failed", "Sistem güncellemesi başarısız oldu"),
-            Self::FlatpakUpdateFailed => ("App update failed", "Uygulama güncellemesi başarısız oldu"),
-            Self::RollbackFailed => ("Rollback failed", "Geri alma başarısız oldu"),
-            Self::LayerResetFailed => ("Removing layered packages failed", "Katmanlı paketler kaldırılamadı"),
-            Self::RecipeFailed { .. } => ("Setup task failed", "Kurulum görevi başarısız oldu"),
-            Self::InstallFailed { .. } => ("Installation failed", "Kurulum başarısız oldu"),
-            Self::LowDiskSpace { critical: true, .. } => {
-                ("Disk space is critically low", "Disk alanı kritik düzeyde az")
-            }
-            Self::LowDiskSpace { .. } => ("Disk space is running low", "Disk alanı azalıyor"),
-            Self::GpuDriver { cause: GpuCause::SecureBoot } => {
-                ("Secure Boot blocked the NVIDIA driver", "Secure Boot NVIDIA sürücüsünü engelledi")
-            }
-            Self::GpuDriver { cause: GpuCause::Driver } => {
-                ("There is a problem with the NVIDIA driver", "NVIDIA sürücüsünde sorun var")
-            }
+        let key = match self {
+            Self::OsUpdateFailed => "hub.alert.system_update_failed",
+            Self::FlatpakUpdateFailed => "hub.alert.app_update_failed",
+            Self::RollbackFailed => "hub.alert.rollback_failed",
+            Self::LayerResetFailed => "hub.alert.removing_layered_packages_failed",
+            Self::RecipeFailed { .. } => "hub.alert.setup_task_failed",
+            Self::InstallFailed { .. } => "hub.alert.installation_failed",
+            Self::UninstallFailed { .. } => "hub.alert.uninstall_failed",
+            Self::Overheating { sensor: Sensor::Cpu, .. } => "hub.alert.cpu_is_overheating",
+            Self::Overheating { sensor: Sensor::Gpu, .. } => "hub.alert.gpu_is_overheating",
+            Self::MemoryPressure { .. } => "hub.alert.memory_is_almost_full",
+            Self::DriveHealth { fault: DriveFault::Temperature, .. } => "hub.alert.drive_is_overheating",
+            Self::DriveHealth { .. } => "hub.alert.drive_health_warning",
+            Self::LowDiskSpace { critical: true, .. } => "hub.alert.disk_space_is_critically_low",
+            Self::LowDiskSpace { .. } => "hub.alert.disk_space_is_running_low",
+            Self::GpuDriver { cause: GpuCause::SecureBoot } => "hub.alert.secure_boot_blocked_nvidia_driver",
+            Self::GpuDriver { cause: GpuCause::Driver } => "hub.alert.there_is_problem_with_nvidia",
             Self::UnitFailed { unit, .. } => match unit.as_str() {
-                OS_UPDATE_UNIT => {
-                    ("Background OS update failed", "Arka plan sistem güncellemesi başarısız oldu")
-                }
-                "bluetooth.service" => ("Bluetooth stopped working", "Bluetooth çalışmayı durdurdu"),
+                OS_UPDATE_UNIT => "hub.alert.background_os_update_failed",
+                "bluetooth.service" => "hub.alert.bluetooth_stopped_working",
                 "pipewire.service" | "pipewire-pulse.service" | "wireplumber.service" => {
-                    ("The audio service stopped", "Ses hizmeti durdu")
+                    "hub.alert.audio_service_stopped"
                 }
-                "NetworkManager.service" => ("The network service failed", "Ağ hizmeti başarısız oldu"),
-                "supergfxd.service" => {
-                    ("Graphics switching service failed", "Ekran kartı geçiş hizmeti başarısız oldu")
-                }
-                "nvidia-powerd.service" => {
-                    ("The NVIDIA power service failed", "NVIDIA güç hizmeti başarısız oldu")
-                }
-                _ => ("A system service failed", "Bir sistem hizmeti başarısız oldu"),
+                "NetworkManager.service" => "hub.alert.network_service_failed",
+                "supergfxd.service" => "hub.alert.graphics_switching_service_failed",
+                "nvidia-powerd.service" => "hub.alert.nvidia_power_service_failed",
+                _ => "hub.alert.system_service_failed",
             },
         };
-        match lang {
-            Lang::En => en,
-            Lang::Tr => tr,
-        }
+        lang.t(key)
     }
 
     pub fn explanation(&self, lang: Lang) -> &'static str {
-        let (en, tr) = match self {
-            _ if self.is_os_update() => (
-                "The system could not download or prepare the new version. You are still running the \
-                 current one and nothing was lost. Check your internet connection and free disk space, \
-                 then try again.",
-                "Sistem yeni sürümü indiremedi veya hazırlayamadı. Mevcut sürümü kullanmaya devam \
-                 ediyorsunuz, hiçbir şey kaybolmadı. İnternet bağlantınızı ve boş disk alanını \
-                 denetleyip yeniden deneyin.",
-            ),
+        let key = match self {
+            _ if self.is_os_update() => "hub.alert.system_could_not_download_or",
             Self::OsUpdateFailed => unreachable!("handled above"),
-            Self::FlatpakUpdateFailed => (
-                "Some apps could not be updated. The installed versions keep working.",
-                "Bazı uygulamalar güncellenemedi. Kurulu sürümler çalışmaya devam eder.",
-            ),
-            Self::RollbackFailed => (
-                "The previous version could not be selected. The system will start as before.",
-                "Önceki sürüm seçilemedi. Sistem eskisi gibi açılacak.",
-            ),
-            Self::LayerResetFailed => {
-                ("The layered packages are still installed.", "Katmanlı paketler hâlâ kurulu.")
-            }
-            Self::RecipeFailed { .. } => (
-                "The setup task stopped before finishing. It is safe to run it again.",
-                "Kurulum görevi tamamlanmadan durdu. Yeniden çalıştırmak güvenlidir.",
-            ),
-            Self::InstallFailed { .. } => ("The component was not installed.", "Bileşen kurulamadı."),
-            Self::LowDiskSpace { .. } => (
-                "bootc image updates need free space on the root disk to download and stage a new \
-                 deployment, so updates can fail until space is freed. Cleaning caches removes unused \
-                 Flatpak runtimes and old system logs; your files are not touched.",
-                "bootc imaj güncellemeleri yeni sürümü indirip hazırlamak için kök diskte boş alana \
-                 ihtiyaç duyar; yer açılana kadar güncellemeler başarısız olabilir. Önbellek temizliği \
-                 kullanılmayan Flatpak çalışma zamanlarını ve eski sistem günlüklerini siler; \
-                 dosyalarınıza dokunulmaz.",
-            ),
-            Self::GpuDriver { cause: GpuCause::SecureBoot } => (
-                "Secure Boot refused to load the NVIDIA driver because its signing key is not trusted \
-                 on this computer. Enrol the Machine Owner Key (MOK), then reboot and confirm it on the \
-                 blue screen.",
-                "NVIDIA sürücüsünün imza anahtarı bu bilgisayarda güvenilir olmadığı için Secure Boot \
-                 sürücüyü yüklemedi. Machine Owner Key (MOK) anahtarını kaydedin, ardından yeniden \
-                 başlatıp mavi ekranda onaylayın.",
-            ),
-            Self::GpuDriver { cause: GpuCause::Driver } => (
-                "The graphics driver did not load or could not be built, so games and external \
-                 displays may be slow or not work. Rebuild the driver and reboot, or go back to the \
-                 previous system version.",
-                "Ekran kartı sürücüsü yüklenemedi veya derlenemedi; oyunlar ve harici ekranlar yavaş \
-                 olabilir ya da çalışmayabilir. Sürücüyü yeniden derleyip bilgisayarı yeniden başlatın \
-                 veya önceki sistem sürümüne dönün.",
-            ),
+            Self::FlatpakUpdateFailed => "hub.alert.some_apps_could_not_be",
+            Self::RollbackFailed => "hub.alert.previous_version_could_not_be",
+            Self::LayerResetFailed => "hub.alert.layered_packages_are_still_installed",
+            Self::RecipeFailed { .. } => "hub.alert.setup_task_stopped_before_finishing",
+            Self::InstallFailed { .. } => "hub.alert.component_was_not_installed",
+            Self::UninstallFailed { .. } => "hub.alert.component_was_not_removed",
+            Self::Overheating { .. } => "hub.alert.overheating_advice",
+            Self::MemoryPressure { .. } => "hub.alert.memory_advice",
+            Self::DriveHealth { fault, .. } => match fault {
+                DriveFault::Temperature => "hub.alert.drive_temperature_advice",
+                DriveFault::BackupMemory => "hub.alert.drive_backup_memory_advice",
+                DriveFault::SpareLow => "hub.alert.drive_spare_advice",
+                DriveFault::Failing => "hub.alert.drive_failing_advice",
+                DriveFault::ReadOnly => "hub.alert.drive_read_only_advice",
+            },
+            Self::LowDiskSpace { .. } => "hub.alert.bootc_image_updates_need_free",
+            Self::GpuDriver { cause: GpuCause::SecureBoot } => "hub.alert.secure_boot_refused_to_load",
+            Self::GpuDriver { cause: GpuCause::Driver } => "hub.alert.graphics_driver_did_not_load",
             Self::UnitFailed { unit, .. } => match unit.as_str() {
-                "bluetooth.service" => (
-                    "Wireless mice, keyboards and headphones may not connect until it is restarted.",
-                    "Hizmet yeniden başlatılana kadar kablosuz fare, klavye ve kulaklıklar \
-                     bağlanmayabilir.",
-                ),
-                "pipewire.service" | "pipewire-pulse.service" | "wireplumber.service" => (
-                    "Sound and microphone may not work until the service is restarted.",
-                    "Hizmet yeniden başlatılana kadar ses ve mikrofon çalışmayabilir.",
-                ),
-                "NetworkManager.service" => (
-                    "Wired and Wi-Fi connections may not work until it is restarted.",
-                    "Hizmet yeniden başlatılana kadar kablolu ve Wi-Fi bağlantıları çalışmayabilir.",
-                ),
-                "supergfxd.service" => (
-                    "Switching between graphics cards will not work until it is restarted.",
-                    "Hizmet yeniden başlatılana kadar ekran kartları arasında geçiş yapılamaz.",
-                ),
-                "nvidia-powerd.service" => (
-                    "Graphics still work, but the laptop cannot shift power between the processor and the \
-                     NVIDIA GPU. Some computers do not support this service.",
-                    "Ekran kartı çalışmaya devam eder, ancak güç işlemci ile NVIDIA kartı arasında \
-                     paylaştırılamaz. Bazı bilgisayarlar bu hizmeti desteklemez.",
-                ),
-                _ => (
-                    "Part of the system stopped unexpectedly. Restarting the service usually fixes it.",
-                    "Sistemin bir parçası beklenmedik şekilde durdu. Hizmeti yeniden başlatmak \
-                     genellikle sorunu çözer.",
-                ),
+                "bluetooth.service" => "hub.alert.wireless_mice_keyboards_and_headphones",
+                "pipewire.service" | "pipewire-pulse.service" | "wireplumber.service" => {
+                    "hub.alert.sound_and_microphone_may_not"
+                }
+                "NetworkManager.service" => "hub.alert.wired_and_wi_fi_connections",
+                "supergfxd.service" => "hub.alert.switching_between_graphics_cards_will",
+                "nvidia-powerd.service" => "hub.alert.graphics_still_work_but_laptop",
+                _ => "hub.alert.part_of_system_stopped_unexpectedly",
             },
         };
-        match lang {
-            Lang::En => en,
-            Lang::Tr => tr,
-        }
+        lang.t(key)
     }
 
     /// The buttons to offer, in order; the last one is always `Dismiss`.
@@ -298,6 +282,10 @@ impl Failure {
                 }
                 Self::GpuDriver { cause: GpuCause::SecureBoot } => actions.push(Action::EnrollKey),
                 Self::GpuDriver { cause: GpuCause::Driver } => actions.push(Action::RebuildDriver),
+                Self::Overheating { .. } => {
+                    actions.extend([Action::PowerSaver, Action::OpenPerformance]);
+                }
+                Self::MemoryPressure { .. } => actions.push(Action::OpenPerformance),
                 _ => {}
             }
         }
@@ -329,6 +317,7 @@ impl Failure {
                 args.extend(vacuum.args);
                 Some(CommandSpec { program: "sh".into(), args })
             }
+            (Action::PowerSaver, Self::Overheating { .. }) => Some(power_saver_command()),
             (Action::EnrollKey, Self::GpuDriver { cause: GpuCause::SecureBoot }) => {
                 recipes::find(recipes::SECURE_BOOT).map(|r| r.command())
             }
@@ -343,6 +332,11 @@ impl Failure {
             _ => None,
         }
     }
+}
+
+/// Needs no password: any local session may change the power profile.
+pub fn power_saver_command() -> CommandSpec {
+    CommandSpec::new("powerprofilesctl", &["set", "power-saver"])
 }
 
 fn scoped<'a>(scope: Scope, args: &[&'a str]) -> Vec<&'a str> {
@@ -505,6 +499,52 @@ mod tests {
         let payload = Payload::new(driver);
         assert_eq!(Payload::parse(&serde_json::to_string(&payload).unwrap()).unwrap(), payload);
         assert!(Payload::parse(r#"{"kind":"low_disk_space","mount":"/etc","free_bytes":1}"#).is_err());
+    }
+
+    #[test]
+    fn hardware_warnings_explain_and_suggest() {
+        use Action::*;
+        let hot = Failure::Overheating { sensor: Sensor::Gpu, celsius: 94 };
+        assert_eq!(hot.actions(true), [PowerSaver, OpenPerformance, Dismiss]);
+        assert_eq!(command(&hot, PowerSaver, None).unwrap(), "powerprofilesctl set power-saver");
+        assert_eq!(hot.title(Lang::En), "The graphics card is overheating");
+        assert_eq!(hot.detail(Lang::En).unwrap(), "GPU temperature: 94 °C");
+
+        let memory =
+            Failure::MemoryPressure { ram_percent: 97, swap_percent: Some(92), largest: Some("game".into()) };
+        assert_eq!(memory.actions(true), [OpenPerformance, Dismiss]);
+        assert_eq!(command(&memory, PowerSaver, None), None);
+        assert_eq!(
+            memory.detail(Lang::En).unwrap(),
+            "RAM 97% used, swap 92% used · Using the most memory: game"
+        );
+
+        let drive = Failure::DriveHealth { model: "SSD 1TB".into(), fault: DriveFault::Failing };
+        assert_eq!(drive.actions(true), [Dismiss]);
+        assert_eq!(drive.detail(Lang::En).unwrap(), "SSD 1TB");
+        assert!(drive.explanation(Lang::En).contains("Back up"));
+        let unnamed = Failure::DriveHealth { model: String::new(), fault: DriveFault::Failing };
+        assert_eq!((unnamed.subject(), unnamed.detail(Lang::En)), (None, None));
+
+        // Every variant survives the trip to the dialog process, in every language.
+        let faults = [
+            DriveFault::Temperature,
+            DriveFault::BackupMemory,
+            DriveFault::SpareLow,
+            DriveFault::Failing,
+            DriveFault::ReadOnly,
+        ];
+        let drives = faults.map(|fault| Failure::DriveHealth { model: "m".into(), fault });
+        let removed = Failure::UninstallFailed { component: "Lutris".into() };
+        for failure in [hot, memory, removed].into_iter().chain(drives) {
+            for lang in Lang::ALL {
+                for text in [failure.title(lang), failure.explanation(lang)] {
+                    assert!(!text.starts_with("hub."), "{}: {text}", lang.code());
+                }
+            }
+            let payload = Payload::new(failure);
+            assert_eq!(Payload::parse(&serde_json::to_string(&payload).unwrap()).unwrap(), payload);
+        }
     }
 
     /// Runs the real cleanup script with stubbed tools.

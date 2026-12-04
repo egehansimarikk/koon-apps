@@ -312,9 +312,10 @@ impl App {
     fn cpu_card(&self) -> Element<'_, Message> {
         let Some(s) = &self.snapshot else { return loading_card("CPU") };
         let usage = s.cpu_usage;
+        let temp = s.cpu_temp_c.map_or("— °C".to_owned(), |t| format!("{t:.0} °C"));
         let content = column![
             caption(if s.cpu_brand.is_empty() { "Processor" } else { s.cpu_brand.as_str() }),
-            metric(format!("{usage:.0}%")),
+            row![metric(format!("{usage:.0}%")), space::horizontal(), body(temp)].align_y(Alignment::Center),
             meter(usage),
             row![
                 caption(format!("{:.2} GHz avg", s.cpu_freq_mhz as f64 / 1000.0)),

@@ -1,9 +1,13 @@
 //! `koon-hub --watch-errors`: a headless user-session service that raises an
 //! alert when a critical systemd unit fails or a [`crate::health`] check finds a
-//! problem. It uses only standard system tools, D-Bus and freedesktop
+//! problem. It uses only standard system tools, sysfs, D-Bus and freedesktop
 //! notifications, so it behaves the same on every desktop.
+//!
+//! Overheating and memory pressure happen while the computer is in use, so they
+//! only send a notification with buttons; its dialog opens on request.
 
 use std::collections::HashSet;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use futures::{FutureExt, StreamExt, stream};
@@ -12,12 +16,12 @@ use koon_ipc::zbus::{
     self, Connection,
     fdo::{DBusProxy, RequestNameFlags},
 };
-use koon_sys::run;
+use koon_sys::{run, run_ok, which};
 use tracing::{info, warn};
 
 use crate::alert::{self, Failure, Payload, Scope};
-use crate::health::Health;
-use crate::i18n::Lang;
+use crate::health::{self, Health};
+use koon_i18n::Lang;
 
 const SYSTEM_UNITS: [&str; 5] = [
     "bootc-fetch-apply-updates.service",
@@ -115,6 +119,47 @@ fn user_units(extra: Option<String>) -> Vec<String> {
         .collect()
 }
 
+/// Notifies about a hardware warning and follows its buttons, without holding
+/// up the watcher.
+fn announce(payload: Payload, lang: Lang, dialogs: Sender<Payload>, dry_run: bool) {
+    tokio::spawn(async move {
+        let power_saver = which("powerprofilesctl").is_some() || dry_run;
+        match alert::notify_with_buttons(&payload, lang, power_saver).await {
+            Ok(Some(key)) if key == alert::SHOW_DETAILS => {
+                let _ = dialogs.send(payload);
+            }
+            Ok(Some(key)) if key == alert::USE_POWER_SAVER => {
+                let command = alert::power_saver_command();
+                if dry_run {
+                    println!("[dry run] would run: {}", command.display());
+                    return;
+                }
+                let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
+                if let Err(err) = run_ok(&command.program, &args, QUERY_TIMEOUT).await {
+                    warn!("cannot switch to Power Saver: {err}");
+                    // The dialog can retry and shows why it fails.
+                    let _ = dialogs.send(payload);
+                }
+            }
+            Ok(_) => {}
+            // No notification service: the dialog is the only way to say it.
+            Err(err) => {
+                warn!("could not send a notification: {err}");
+                let _ = dialogs.send(payload);
+            }
+        }
+    });
+}
+
+/// What woke the watcher.
+enum Wake {
+    /// The fallback timer: units and the slow health checks.
+    Poll,
+    Units,
+    /// Time to read temperatures and memory.
+    Sample,
+}
+
 /// Claims the watcher's bus name. A watcher started by a newer session takes
 /// it over, so a leftover one (with a stale display) exits.
 async fn claim_name(session: &Connection) -> zbus::Result<()> {
@@ -140,12 +185,18 @@ pub async fn run_watcher(dry_run: bool) -> Result<(), String> {
     let user_units = user_units(std::env::var(EXTRA_USER_UNITS_ENV).ok());
 
     let mut signals = Vec::new();
-    match Connection::system().await {
-        Ok(system) => match koon_ipc::systemd::unit_changes(&system, &system_units).await {
+    let system = match Connection::system().await {
+        Ok(system) => Some(system),
+        Err(err) => {
+            warn!("no system bus, polling instead: {err}");
+            None
+        }
+    };
+    if let Some(system) = &system {
+        match koon_ipc::systemd::unit_changes(system, &system_units).await {
             Ok(stream) => signals.push(stream),
             Err(err) => warn!("no system unit signals, polling instead: {err}"),
-        },
-        Err(err) => warn!("no system bus, polling instead: {err}"),
+        }
     }
     match koon_ipc::systemd::unit_changes(&session, &user_units).await {
         Ok(stream) => signals.push(stream),
@@ -169,18 +220,28 @@ pub async fn run_watcher(dry_run: bool) -> Result<(), String> {
     let mut health = Health::default();
     tokio::time::sleep(STARTUP_DELAY).await;
     let mut poll = tokio::time::interval(FALLBACK_POLL);
+    let mut sample = tokio::time::interval(health::SAMPLE_INTERVAL);
     info!("watching {} system and {} user units", system_units.len(), user_units.len());
 
     loop {
-        let polled = tokio::select! {
-            _ = poll.tick() => true,
+        let wake = tokio::select! {
+            _ = poll.tick() => Wake::Poll,
+            _ = sample.tick() => Wake::Sample,
             Some(()) = changes.next() => {
                 tokio::time::sleep(SETTLE).await;
                 while changes.next().now_or_never().flatten().is_some() {}
-                false
+                Wake::Units
             }
             _ = name_lost.next() => return Ok(()),
         };
+        if matches!(wake, Wake::Sample) {
+            for (failure, log) in health.sample().await {
+                warn!("health check: {failure:?}");
+                let payload = Payload { log, ..Payload::new(failure) };
+                announce(payload, lang, dialogs.clone(), dry_run);
+            }
+            continue;
+        }
         for (scope, units) in [(Scope::System, &system_units), (Scope::User, &user_units)] {
             for state in read_states(scope, units).await {
                 if !episodes.observe(scope, &state) || !alert::valid_unit_name(&state.id) {
@@ -192,8 +253,8 @@ pub async fn run_watcher(dry_run: bool) -> Result<(), String> {
                 let _ = dialogs.send(payload);
             }
         }
-        if polled {
-            for failure in health.check().await {
+        if matches!(wake, Wake::Poll) {
+            for failure in health.check(system.as_ref()).await {
                 warn!("health check: {failure:?}");
                 let payload = Payload::new(failure);
                 alert::notify(&payload, lang).await;

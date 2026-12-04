@@ -37,6 +37,9 @@ pub struct Tools {
     pub akmods: bool,
     pub gamemoderun: bool,
     pub mangohud: bool,
+    pub curl: bool,
+    pub powerprofilesctl: bool,
+    pub koon_perf: bool,
 }
 
 impl Tools {
@@ -51,6 +54,9 @@ impl Tools {
             akmods: which("akmods").is_some(),
             gamemoderun: which("gamemoderun").is_some(),
             mangohud: which("mangohud").is_some(),
+            curl: which("curl").is_some(),
+            powerprofilesctl: which("powerprofilesctl").is_some(),
+            koon_perf: which("koon-perf").is_some(),
         }
     }
 
@@ -78,6 +84,11 @@ pub async fn open_maintenance() -> Result<(), String> {
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     spawn_detached(&exe.to_string_lossy(), &[]).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Starts Kōon Performance.
+pub fn open_performance() -> Result<(), String> {
+    spawn_detached("koon-perf", &[]).map(|_| ()).map_err(|e| e.to_string())
 }
 
 pub async fn reboot() -> Result<(), String> {
@@ -267,12 +278,12 @@ impl Component {
         }
     }
 
-    /// What the toggle controls.
+    /// What the toggle controls: a `koon-i18n` key.
     pub fn toggle_description(self) -> &'static str {
         match self {
-            Self::GameMode => "Feral GameMode daemon (enabled for this user)",
-            Self::MangoHud => "Performance overlay in all Vulkan/OpenGL games (applies after re-login)",
-            Self::Steam => "Start Steam minimised when you log in",
+            Self::GameMode => "hub.main.gamemode_description",
+            Self::MangoHud => "hub.main.mangohud_description",
+            Self::Steam => "hub.main.steam_description",
         }
     }
 
@@ -410,7 +421,8 @@ fn component_install(c: Component, tools: Tools, rpm: &[&str]) -> Install {
 ///
 /// rpm-ostree layering is privileged and goes through [`elevate`]. It is never
 /// offered on bootc systems, where a layered package stops image updates, or
-/// for a component that is already there.
+/// for a component that is already there. Steam is a Flatpak, installed from
+/// [`crate::launchers`].
 pub fn install_command(c: Component, tools: Tools) -> Option<CommandSpec> {
     install_command_with(c, tools, elevate)
 }
@@ -421,16 +433,22 @@ fn install_command_with(
     elevate: impl Fn(CommandSpec) -> CommandSpec,
 ) -> Option<CommandSpec> {
     match c {
-        Component::Steam if tools.flatpak => Some(CommandSpec::new(
-            "flatpak",
-            &["install", "-y", "--noninteractive", "flathub", STEAM_FLATPAK],
-        )),
         Component::GameMode | Component::MangoHud
             if tools.rpm_ostree && !tools.bootc && !tools.has_binary(c) =>
         {
             Some(elevate(CommandSpec::new("rpm-ostree", &["install", "-y", "--idempotent", c.rpm_name()])))
         }
         _ => None,
+    }
+}
+
+/// Removes the Steam login entry if it starts the Flatpak, after the Flatpak
+/// was uninstalled.
+pub async fn remove_flatpak_steam_autostart() {
+    let path = steam_autostart_file();
+    let flatpak = tokio::fs::read_to_string(&path).await.is_ok_and(|s| s.contains(STEAM_FLATPAK));
+    if flatpak && let Err(err) = remove_file(&path).await {
+        tracing::warn!("cannot remove the Steam login entry: {err}");
     }
 }
 
@@ -483,14 +501,14 @@ mod tests {
     fn install_commands_depend_on_tools() {
         let pkexec = |spec| koon_sys::elevate_with(spec, false, true);
         let none = Tools::default();
-        assert!(install_command_with(Component::Steam, none, pkexec).is_none());
+        assert!(install_command_with(Component::GameMode, none, pkexec).is_none());
         let ostree = Tools { rpm_ostree: true, flatpak: true, ..none };
         assert_eq!(
             install_command_with(Component::GameMode, ostree, pkexec).unwrap().display(),
             "pkexec rpm-ostree install -y --idempotent gamemode"
         );
-        // Flatpak installs stay unprivileged (per-user/system helper handles auth).
-        assert_eq!(install_command_with(Component::Steam, ostree, pkexec).unwrap().program, "flatpak");
+        // Steam is never layered; its launcher card installs the Flatpak.
+        assert!(install_command_with(Component::Steam, ostree, pkexec).is_none());
     }
 
     #[test]
@@ -508,6 +526,5 @@ mod tests {
         }
         assert_eq!(component_install(Component::MangoHud, ostree, &["mangohud"]), Install::Rpm);
         assert_eq!(component_install(Component::Steam, built_in, &[]), Install::Missing);
-        assert!(install_command_with(Component::Steam, bootc, pkexec).is_some());
     }
 }

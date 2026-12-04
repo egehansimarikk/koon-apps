@@ -6,30 +6,24 @@
 
 use koon_sys::CommandSpec;
 
-use crate::i18n::Lang;
+use koon_i18n::Lang;
 
 pub const SECURE_BOOT: &str = "koon-secureboot";
 /// Password `koon-secureboot` queues the key with; typed once in the firmware.
 pub const MOK_PASSWORD: &str = "koonos";
 
-/// A string in both languages.
+/// A catalog key (see `koon-i18n`).
 #[derive(Debug, Clone, Copy)]
-pub struct Text {
-    en: &'static str,
-    tr: &'static str,
-}
+pub struct Text(&'static str);
 
 impl Text {
     pub fn get(self, lang: Lang) -> &'static str {
-        match lang {
-            Lang::En => self.en,
-            Lang::Tr => self.tr,
-        }
+        lang.t(self.0)
     }
 }
 
-const fn text(en: &'static str, tr: &'static str) -> Text {
-    Text { en, tr }
+const fn text(key: &'static str) -> Text {
+    Text(key)
 }
 
 #[derive(Debug)]
@@ -50,64 +44,38 @@ impl RecipeDef {
 pub const RECIPES: [RecipeDef; 6] = [
     RecipeDef {
         name: SECURE_BOOT,
-        title: text("Secure Boot Key", "Secure Boot Anahtarı"),
-        description: text(
-            "Queues the Kōon OS key so the NVIDIA driver loads with Secure Boot on.",
-            "NVIDIA sürücüsünün Secure Boot açıkken yüklenmesi için Kōon OS anahtarını sıraya alır.",
-        ),
-        confirm: Some(text(
-            "This queues the Kōon OS key for enrolment. You will be asked for an administrator \
-             password, then you must reboot and confirm the key on a blue screen.",
-            "Kōon OS anahtarı kayıt için sıraya alınacak. Yönetici parolası istenecek; ardından \
-             yeniden başlatıp mavi ekranda anahtarı onaylamanız gerekecek.",
-        )),
+        title: text("hub.recipes.secure_boot_key"),
+        description: text("hub.recipes.queues_koon_os_key_so"),
+        confirm: Some(text("hub.recipes.this_queues_koon_os_key")),
     },
     RecipeDef {
         name: "setup-gaming",
-        title: text("Gaming Setup", "Oyun Kurulumu"),
-        description: text(
-            "Installs Steam, Heroic, ProtonUp-Qt and Vesktop and applies gaming tweaks.",
-            "Steam, Heroic, ProtonUp-Qt ve Vesktop'u kurar, oyun ayarlarını uygular.",
-        ),
+        title: text("hub.recipes.gaming_setup"),
+        description: text("hub.recipes.installs_steam_heroic_protonup_qt"),
         confirm: None,
     },
     RecipeDef {
         name: "koon-gaming",
-        title: text("GameMode & MangoHud", "GameMode ve MangoHud"),
-        description: text(
-            "Sets up GameMode, the MangoHud overlay and Steam's MangoHud layer.",
-            "GameMode'u, MangoHud göstergesini ve Steam için MangoHud katmanını ayarlar.",
-        ),
+        title: text("hub.recipes.gamemode_mangohud"),
+        description: text("hub.recipes.sets_up_gamemode_mangohud_overlay"),
         confirm: None,
     },
     RecipeDef {
         name: "setup-codecs",
-        title: text("Multimedia Codecs", "Çoklu Ortam Kodekleri"),
-        description: text(
-            "Installs VLC, which plays almost any audio and video file.",
-            "Neredeyse her ses ve video dosyasını oynatan VLC'yi kurar.",
-        ),
+        title: text("hub.recipes.multimedia_codecs"),
+        description: text("hub.recipes.installs_vlc_which_plays_almost"),
         confirm: None,
     },
     RecipeDef {
         name: "koon-kargs",
-        title: text("Driver Boot Options", "Sürücü Açılış Seçenekleri"),
-        description: text(
-            "Adds any missing NVIDIA kernel arguments from the system image.",
-            "Sistem imajındaki eksik NVIDIA çekirdek parametrelerini ekler.",
-        ),
-        confirm: Some(text(
-            "This changes the kernel arguments used from the next boot.",
-            "Bir sonraki açılıştan itibaren kullanılacak çekirdek parametreleri değişecek.",
-        )),
+        title: text("hub.recipes.driver_boot_options"),
+        description: text("hub.recipes.adds_any_missing_nvidia_kernel"),
+        confirm: Some(text("hub.recipes.this_changes_kernel_arguments_used")),
     },
     RecipeDef {
         name: "koon-audio-eq",
-        title: text("Audio EQ", "Ses Ekolayzırı"),
-        description: text(
-            "Installs EasyEffects with a flat 10-band starting preset.",
-            "EasyEffects'i düz 10 bantlı başlangıç ayarıyla kurar.",
-        ),
+        title: text("hub.recipes.audio_eq"),
+        description: text("hub.recipes.installs_easyeffects_with_flat_10"),
         confirm: None,
     },
 ];
@@ -141,23 +109,11 @@ pub fn secure_boot_outcome(line: &str) -> Option<SecureBootOutcome> {
 }
 
 /// What to do on the next boot after the key was queued.
+/// The firmware's menu shows its labels ("Enroll MOK", "Continue") in
+/// English, so every language quotes them as they are.
 pub fn mok_steps(lang: Lang) -> [String; 5] {
-    match lang {
-        Lang::En => [
-            "Reboot the computer.".into(),
-            "On the blue screen choose \"Enroll MOK\".".into(),
-            "Choose \"Continue\", then \"Yes\".".into(),
-            format!("Enter the password: {MOK_PASSWORD}"),
-            "Choose \"Reboot\".".into(),
-        ],
-        Lang::Tr => [
-            "Bilgisayarı yeniden başlatın.".into(),
-            "Mavi ekranda \"Enroll MOK\" seçeneğini seçin.".into(),
-            "\"Continue\", ardından \"Yes\" seçin.".into(),
-            format!("Parolayı girin: {MOK_PASSWORD}"),
-            "\"Reboot\" seçeneğini seçin.".into(),
-        ],
-    }
+    ["1", "2", "3", "4", "5"]
+        .map(|n| lang.tf(&format!("hub.recipes.mok_step_{n}"), &[("password", MOK_PASSWORD)]))
 }
 
 #[cfg(test)]

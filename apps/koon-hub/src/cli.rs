@@ -1,5 +1,7 @@
 //! Command-line parsing.
 
+use koon_sys::hidraw::DeviceId;
+
 pub const USAGE: &str = "\
 Usage: koon-hub [OPTION]
 
@@ -11,6 +13,10 @@ Without options, opens the Kōon Hub window.
   --watch-errors       Watch critical services and show an alert when one fails
   --dry-run            With --alert or --watch-errors: print recovery commands
                        instead of running them
+  --webhid-access ID   Ask whether this session may use a WebHID device (ID is
+                       VVVV:PPPP), for browser-based configurators
+  --webhid-apply ID    As root: add that device's udev rule (run by
+                       --webhid-access through pkexec)
   -h, --help           Show this help
   -V, --version        Show the version";
 
@@ -29,6 +35,8 @@ pub enum Mode {
     Gui,
     Alert(AlertSource),
     Watch,
+    WebhidAccess(DeviceId),
+    WebhidApply(DeviceId),
     Help,
     Version,
 }
@@ -53,6 +61,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
     let mut args = args.into_iter();
     let (mut alert, mut watch, mut dry_run, mut user) = (false, false, false, false);
     let (mut unit, mut payload) = (None, None);
+    let mut webhid = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -64,10 +73,30 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
             "--user" => user = true,
             "--unit" => unit = Some(args.next().ok_or(CliError::MissingValue("--unit"))?),
             "--payload" => payload = Some(args.next().ok_or(CliError::MissingValue("--payload"))?),
+            flag @ ("--webhid-access" | "--webhid-apply") => {
+                let name = if flag == "--webhid-access" { "--webhid-access" } else { "--webhid-apply" };
+                let value = args.next().ok_or(CliError::MissingValue(name))?;
+                let id =
+                    DeviceId::parse(&value).ok_or(CliError::Invalid("the device ID must be VVVV:PPPP"))?;
+                if webhid.is_some() {
+                    return Err(CliError::Invalid("give one --webhid-access or --webhid-apply"));
+                }
+                webhid = Some(if name == "--webhid-access" {
+                    Mode::WebhidAccess(id)
+                } else {
+                    Mode::WebhidApply(id)
+                });
+            }
             _ => return Err(CliError::Unknown(arg)),
         }
     }
 
+    if let Some(mode) = webhid {
+        if alert || watch || dry_run || user || unit.is_some() || payload.is_some() {
+            return Err(CliError::Invalid("--webhid-access and --webhid-apply take no other options"));
+        }
+        return Ok(Args { mode, dry_run: false });
+    }
     if alert && watch {
         return Err(CliError::Invalid("--alert and --watch-errors cannot be combined"));
     }
@@ -118,6 +147,14 @@ mod tests {
             Mode::Alert(AlertSource::Payload("-".into()))
         );
         assert_eq!(parse(&["--help"]).unwrap().mode, Mode::Help);
+        assert_eq!(
+            parse(&["--webhid-access", "28e9:3256"]).unwrap().mode,
+            Mode::WebhidAccess(DeviceId::new(0x28e9, 0x3256))
+        );
+        assert_eq!(
+            parse(&["--webhid-apply", "373B:1085"]).unwrap().mode,
+            Mode::WebhidApply(DeviceId::new(0x373b, 0x1085))
+        );
     }
 
     #[test]
@@ -131,6 +168,11 @@ mod tests {
             &["--dry-run"],
             &["--alert", "--watch-errors"],
             &["--nope"],
+            &["--webhid-access"],
+            &["--webhid-access", "28e9"],
+            &["--webhid-apply", "28e9:3256; rm -rf /"],
+            &["--webhid-access", "28e9:3256", "--webhid-apply", "28e9:3256"],
+            &["--webhid-access", "28e9:3256", "--dry-run"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }

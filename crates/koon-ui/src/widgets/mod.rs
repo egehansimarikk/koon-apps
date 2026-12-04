@@ -13,7 +13,7 @@ pub use accent_button::{accent_button, ghost_button, segmented, spinner};
 pub use banner::banner;
 pub use confirm::{confirm_card, modal};
 pub use glass_card::{glass_card, glass_card_with};
-pub use log_viewer::{LogBuffer, LogLine, LogStream, log_viewer};
+pub use log_viewer::{LogBuffer, LogLabels, LogLine, LogStream, log_viewer, log_viewer_with};
 pub use sparkline::sparkline;
 pub use status_badge::{BadgeKind, status_badge};
 pub use toggle_row::toggle_row;

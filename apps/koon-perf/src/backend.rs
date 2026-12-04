@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use koon_ipc::zbus::{self, Connection, zvariant::OwnedValue};
 use koon_ipc::{GpuMode, PowerProfile};
+use koon_sys::nvidia::{self, NvidiaGpu};
 use koon_sys::{SysError, which};
 use tokio::sync::OnceCell;
 use tracing::debug;
 
 use crate::parsers::{
-    self, NVIDIA_QUERY, NvidiaGpu, PendingAction, parse_nvidia_smi_csv, parse_supergfx_mode,
-    parse_supergfx_pending, parse_supergfx_supported,
+    self, PendingAction, parse_supergfx_mode, parse_supergfx_pending, parse_supergfx_supported,
 };
 
 const NVIDIA_TIMEOUT: Duration = Duration::from_secs(1);
@@ -68,9 +68,7 @@ async fn run(program: &str, args: &[&str], timeout: Duration) -> Result<String> 
 
 /// Queries all NVIDIA GPUs via `nvidia-smi` (1 s timeout).
 pub async fn query_nvidia() -> Result<Vec<NvidiaGpu>> {
-    let query = format!("--query-gpu={NVIDIA_QUERY}");
-    let out = run("nvidia-smi", &[&query, "--format=csv,noheader,nounits"], NVIDIA_TIMEOUT).await?;
-    let gpus = parse_nvidia_smi_csv(&out);
+    let gpus = nvidia::query(NVIDIA_TIMEOUT).await?;
     if gpus.is_empty() {
         return Err(BackendError::Parse("nvidia-smi".into()));
     }

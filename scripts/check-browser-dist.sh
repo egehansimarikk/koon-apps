@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Verifies the koon-browser release tarball (called by `make browser-dist-check`).
+#
+#   scripts/check-browser-dist.sh TARBALL EXPECTED_LIST
+#
+# Checks, as koon-os will: the .sha256 next to it, only directories and
+# regular files under the archive's folder, exactly the files in
+# EXPECTED_LIST (from `koon-dist --browser`), executable modes, that no
+# library is missing (ldd), and that the binary prints its version.
+set -euo pipefail
+
+fail() {
+    echo "check-browser-dist: $*" >&2
+    exit 1
+}
+
+[[ $# -eq 2 ]] || fail "usage: check-browser-dist.sh TARBALL EXPECTED_LIST"
+tarball="$(realpath -- "$1")"
+expected="$(realpath -- "$2")"
+name="$(basename -- "$tarball" .tar.gz)"
+
+(cd "$(dirname -- "$tarball")" && sha256sum -c --quiet "$name.tar.gz.sha256") ||
+    fail "$tarball does not match its .sha256"
+
+while read -r type path; do
+    case "$type" in
+        d | -) ;;
+        *) fail "unexpected entry type '$type' for $path" ;;
+    esac
+    [[ "$path" == "$name/"* ]] || fail "entry outside $name/: $path"
+    [[ "/$path/" != */../* ]] || fail "entry with '..': $path"
+done < <(tar -tvzf "$tarball" | awk '{ print substr($1, 1, 1), $NF }')
+
+actual="$(tar -tzf "$tarball" | grep -v '/$' | LC_ALL=C sort)"
+diff -u <(LC_ALL=C sort "$expected") <(printf '%s\n' "$actual") ||
+    fail "the files differ from the manifest (- expected, + actual)"
+
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+tar -xzf "$tarball" -C "$work" --no-same-owner
+lib="$work/$name/usr/lib/koon-browser"
+
+for exe in usr/bin/koon-browser usr/lib/koon-browser/koon-browser usr/lib/koon-browser/libcef.so; do
+    [[ "$(stat -c %a "$work/$name/$exe")" == 755 ]] || fail "$exe is not mode 0755"
+done
+
+# The binary finds libcef.so through its $ORIGIN runpath, with no LD_LIBRARY_PATH.
+missing="$(env -u LD_LIBRARY_PATH ldd "$lib/koon-browser" "$lib/libcef.so" | grep 'not found' || true)"
+[[ -z "$missing" ]] || fail "missing libraries:
+$missing"
+
+version="$(env -u LD_LIBRARY_PATH "$lib/koon-browser" --version)"
+[[ "$version" == "koon-browser "* ]] || fail "unexpected --version output: $version"
+
+echo "$tarball: $(printf '%s\n' "$actual" | wc -l) files match the manifest; $version"
