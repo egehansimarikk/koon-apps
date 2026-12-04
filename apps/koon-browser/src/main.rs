@@ -9,9 +9,12 @@ mod app;
 mod cli;
 mod client;
 mod flags;
+mod locale;
+mod options;
 mod pages;
 mod paths;
 mod tabs;
+mod theme;
 mod webhid;
 mod widevine;
 
@@ -23,6 +26,7 @@ use tracing_subscriber::EnvFilter;
 
 use app::{Config, KoonApp};
 use cli::Mode;
+use options::Options;
 use paths::Paths;
 
 /// Kōon Sky over the Kōon base, painted before a page draws.
@@ -60,6 +64,9 @@ fn main() -> ExitCode {
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     };
 
+    // May replace this process, so before any thread or log.
+    locale::apply();
+
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with_writer(std::io::stderr)
@@ -84,7 +91,15 @@ fn main() -> ExitCode {
     };
     widevine::prepare(&paths.profile.join("WidevineCdm"));
     let ozone = std::env::var("KOON_BROWSER_OZONE").ok();
-    let switches = flags::browser_switches(&paths, ozone.as_deref(), user_switches);
+    let options = Options::load(&paths.options_file);
+    let switches = flags::browser_switches(&paths, options, ozone.as_deref(), user_switches);
+    let pages = match pages::Context::new(paths.clone()) {
+        Ok(context) => Arc::new(context),
+        Err(err) => {
+            eprintln!("koon-browser: cannot read /dev/urandom: {err}");
+            return ExitCode::from(1);
+        }
+    };
 
     let profile = CefString::from(paths.profile.to_string_lossy().as_ref());
     let settings = Settings {
@@ -97,10 +112,11 @@ fn main() -> ExitCode {
         log_file: CefString::from(paths.cache.join("chromium.log").to_string_lossy().as_ref()),
         log_severity: LogSeverity::WARNING,
         background_color: BACKGROUND,
+        accept_language_list: CefString::from(locale::current().accept_languages()),
         ..Default::default()
     };
 
-    let mut app = KoonApp::new(Some(Arc::new(Config { launch, switches })));
+    let mut app = KoonApp::new(Some(Arc::new(Config { launch, switches, pages })));
     if initialize(Some(main_args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1
     {
         // Most often another koon-browser owns the profile and got our

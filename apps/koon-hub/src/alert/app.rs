@@ -15,8 +15,8 @@ use super::model::{self, Action, Failure, Payload, Scope};
 use crate::backend::{self, CmdEvent, CommandSpec, Tools};
 use crate::bootc::{Engine, SystemImage};
 use crate::health::disk::{self, Filesystem, Severity};
-use crate::i18n::Lang;
 use crate::recipes::{self, SecureBootOutcome};
+use koon_i18n::Lang;
 
 const SPINNER_INTERVAL: Duration = Duration::from_millis(90);
 /// Exit status of `pkexec` when the user closes the password prompt.
@@ -172,8 +172,8 @@ impl App {
         self.job.is_none() && !self.verifying
     }
 
-    fn set_status(&mut self, kind: BadgeKind, en: &str, tr: &str) {
-        self.status = Some((kind, self.lang.pick(en, tr).to_owned()));
+    fn set_status(&mut self, kind: BadgeKind, key: &str) {
+        self.status = Some((kind, self.lang.t(key).to_owned()));
     }
 
     fn start(&mut self, action: Action) -> Task<Message> {
@@ -185,11 +185,7 @@ impl App {
             println!("{line}");
             self.log.info(line);
             self.details_open = true;
-            self.set_status(
-                BadgeKind::Info,
-                "Dry run: nothing was changed.",
-                "Deneme modu: hiçbir şey değiştirilmedi.",
-            );
+            self.set_status(BadgeKind::Info, "hub.alert.dry_run_nothing_was_changed");
             return Task::none();
         }
         self.log.info(format!("$ {}", spec.display()));
@@ -216,20 +212,13 @@ impl App {
 
     fn space_measured(&mut self, code: i32, filesystem: Option<Filesystem>) {
         self.verifying = false;
-        let (en, tr) = match code {
-            0 => ("", ""),
-            PKEXEC_DISMISSED => (
-                "The log cleanup was skipped because the password prompt was closed. ",
-                "Parola penceresi kapatıldığı için günlük temizliği atlandı. ",
-            ),
-            _ => (
-                "Some cleanup steps failed; see the technical details. ",
-                "Bazı temizlik adımları başarısız oldu; teknik ayrıntılara bakın. ",
-            ),
+        let cleanup = match code {
+            0 => "",
+            PKEXEC_DISMISSED => self.lang.t("hub.alert.log_cleanup_was_skipped_because"),
+            _ => self.lang.t("hub.alert.some_cleanup_steps_failed_see"),
         };
-        let cleanup = self.lang.pick(en, tr);
         let Some(fs) = filesystem else {
-            let text = self.lang.pick("Free space could not be read.", "Boş alan okunamadı.");
+            let text = self.lang.t("hub.alert.free_space_could_not_be");
             self.status = Some((BadgeKind::Warn, format!("{cleanup}{text}")));
             return;
         };
@@ -239,51 +228,29 @@ impl App {
             *critical = severity == Some(Severity::Critical);
         }
         self.resolved = severity.is_none();
-        let (kind, en, tr) = if self.resolved {
-            (BadgeKind::Ok, "There is enough free space now.", "Artık yeterli boş alan var.")
+        let (kind, key) = if self.resolved {
+            (BadgeKind::Ok, "hub.alert.there_is_enough_free_space")
         } else {
-            (
-                BadgeKind::Warn,
-                "Space is still low. Delete or move large files to free more.",
-                "Alan hâlâ az. Daha fazla yer açmak için büyük dosyaları silin veya taşıyın.",
-            )
+            (BadgeKind::Warn, "hub.alert.space_is_still_low_delete")
         };
-        self.status = Some((kind, format!("{cleanup}{}", self.lang.pick(en, tr))));
+        self.status = Some((kind, format!("{cleanup}{}", self.lang.t(key))));
     }
 
     fn enrolled(&mut self) {
-        let (kind, en, tr) = match self.secure_boot {
+        let (kind, key) = match self.secure_boot {
             Some(SecureBootOutcome::Queued) => {
                 self.resolved = true;
                 self.offer_reboot = true;
-                (
-                    BadgeKind::Warn,
-                    "Key queued. Finish on the next boot:",
-                    "Anahtar sırada. Sonraki açılışta tamamlayın:",
-                )
+                (BadgeKind::Warn, "common.key_queued_finish_on_next")
             }
             Some(SecureBootOutcome::AlreadyEnrolled) => {
                 self.offer_reboot = true;
-                (
-                    BadgeKind::Info,
-                    "The key is already enrolled. Reboot; if the driver still does not load, see the \
-                     technical details.",
-                    "Anahtar zaten kayıtlı. Yeniden başlatın; sürücü yine yüklenmezse teknik \
-                     ayrıntılara bakın.",
-                )
+                (BadgeKind::Info, "hub.alert.key_is_already_enrolled_reboot")
             }
-            Some(SecureBootOutcome::Off) => (
-                BadgeKind::Info,
-                "Secure Boot is off, so a missing key is not the cause. See the technical details.",
-                "Secure Boot kapalı, yani sorun eksik anahtar değil. Teknik ayrıntılara bakın.",
-            ),
-            None => (
-                BadgeKind::Info,
-                "The task finished without reporting a result. See the technical details.",
-                "Görev sonuç bildirmeden bitti. Teknik ayrıntılara bakın.",
-            ),
+            Some(SecureBootOutcome::Off) => (BadgeKind::Info, "hub.alert.secure_boot_is_off_so"),
+            None => (BadgeKind::Info, "hub.alert.task_finished_without_reporting_result"),
         };
-        self.set_status(kind, en, tr);
+        self.set_status(kind, key);
     }
 
     fn finished(&mut self, action: Action, code: i32) -> Task<Message> {
@@ -296,18 +263,11 @@ impl App {
             });
         }
         if code == PKEXEC_DISMISSED {
-            self.set_status(
-                BadgeKind::Idle,
-                "Cancelled. Nothing was changed.",
-                "İptal edildi. Hiçbir şey değiştirilmedi.",
-            );
+            self.set_status(BadgeKind::Idle, "hub.alert.cancelled_nothing_was_changed");
             return Task::none();
         }
         if code != 0 {
-            let text = match self.lang {
-                Lang::En => format!("That did not work (exit code {code}). See the technical details."),
-                Lang::Tr => format!("İşlem başarısız oldu (çıkış kodu {code}). Teknik ayrıntılara bakın."),
-            };
+            let text = self.lang.tf("hub.alert.failed_with_exit_code", &[("code", &code.to_string())]);
             self.status = Some((BadgeKind::Err, text));
             return Task::none();
         }
@@ -327,34 +287,22 @@ impl App {
             (Action::RollbackOs, _) => {
                 self.resolved = true;
                 self.offer_reboot = true;
-                self.set_status(
-                    BadgeKind::Warn,
-                    "The previous version will start at the next reboot.",
-                    "Bir sonraki açılışta önceki sürüm başlayacak.",
-                );
+                self.set_status(BadgeKind::Warn, "common.previous_version_will_start_at");
             }
             (Action::EnrollKey, _) => self.enrolled(),
             (Action::RebuildDriver, _) => {
                 self.resolved = true;
                 self.offer_reboot = true;
-                self.set_status(
-                    BadgeKind::Warn,
-                    "The driver was rebuilt. Reboot to load it.",
-                    "Sürücü yeniden derlendi. Yüklenmesi için yeniden başlatın.",
-                );
+                self.set_status(BadgeKind::Warn, "hub.alert.driver_was_rebuilt_reboot_to");
             }
             _ => {
                 self.resolved = true;
                 if self.payload.failure.is_os_update() {
-                    self.set_status(
-                        BadgeKind::Ok,
-                        "Update finished. A new system image takes effect after a reboot.",
-                        "Güncelleme tamamlandı. Yeni sistem imajı yeniden başlatınca etkin olur.",
-                    );
+                    self.set_status(BadgeKind::Ok, "common.update_finished_new_system_image");
                     return Task::perform(backend::system_image(self.tools), Message::SystemLoaded);
                 }
                 self.offer_reboot = self.show_mok_steps();
-                self.set_status(BadgeKind::Ok, "Done.", "Tamamlandı.");
+                self.set_status(BadgeKind::Ok, "hub.alert.done");
             }
         }
         Task::none()
@@ -412,17 +360,9 @@ impl App {
                 self.verifying = false;
                 if active {
                     self.resolved = true;
-                    self.set_status(
-                        BadgeKind::Ok,
-                        "The service is running again.",
-                        "Hizmet yeniden çalışıyor.",
-                    );
+                    self.set_status(BadgeKind::Ok, "hub.alert.service_is_running_again");
                 } else {
-                    self.set_status(
-                        BadgeKind::Err,
-                        "The service stopped again. See the technical details.",
-                        "Hizmet yeniden durdu. Teknik ayrıntılara bakın.",
-                    );
+                    self.set_status(BadgeKind::Err, "hub.alert.service_stopped_again_see_technical");
                 }
             }
             Message::SpaceMeasured(code, filesystem) => self.space_measured(code, filesystem),
@@ -454,22 +394,19 @@ impl App {
 
     fn action_label(&self, action: Action) -> &'static str {
         let os = self.payload.failure.is_os_update();
-        let (en, tr) = match action {
-            Action::Retry if os => ("Retry Update", "Güncellemeyi Yeniden Dene"),
-            Action::Retry => ("Retry", "Yeniden Dene"),
-            Action::RestartService => ("Restart Service", "Hizmeti Yeniden Başlat"),
-            Action::RollbackOs => ("Rollback OS", "Sistemi Geri Al"),
-            Action::CleanCaches => ("Clean Caches", "Önbellekleri Temizle"),
-            Action::OpenMaintenance => ("Open System & Maintenance", "Sistem ve Bakım'ı Aç"),
-            Action::EnrollKey => ("Enroll Secure Boot Key", "Secure Boot Anahtarını Kaydet"),
-            Action::RebuildDriver => ("Rebuild GPU Driver", "Ekran Kartı Sürücüsünü Derle"),
-            Action::Dismiss if self.resolved => ("Close", "Kapat"),
-            Action::Dismiss => ("Dismiss", "Yoksay"),
+        let key = match action {
+            Action::Retry if os => "hub.alert.retry_update",
+            Action::Retry => "hub.alert.retry",
+            Action::RestartService => "hub.alert.restart_service",
+            Action::RollbackOs => "hub.alert.rollback_os",
+            Action::CleanCaches => "hub.alert.clean_caches",
+            Action::OpenMaintenance => "hub.alert.open_system_maintenance",
+            Action::EnrollKey => "hub.alert.enroll_secure_boot_key",
+            Action::RebuildDriver => "hub.alert.rebuild_gpu_driver",
+            Action::Dismiss if self.resolved => "common.close",
+            Action::Dismiss => "hub.alert.dismiss",
         };
-        match self.lang {
-            Lang::En => en,
-            Lang::Tr => tr,
-        }
+        self.lang.t(key)
     }
 
     fn actions_row(&self) -> Element<'_, Message> {
@@ -480,10 +417,8 @@ impl App {
             if action == Action::Dismiss {
                 buttons = buttons.push(space::horizontal());
                 if self.offer_reboot {
-                    buttons = buttons.push(accent_button(
-                        self.lang.pick("Reboot Now", "Şimdi Yeniden Başlat"),
-                        Some(Message::Reboot),
-                    ));
+                    buttons =
+                        buttons.push(accent_button(self.lang.t("common.reboot_now"), Some(Message::Reboot)));
                 }
                 buttons =
                     buttons.push(ghost_button(label, self.idle().then_some(Message::Press(action)), None));
@@ -513,14 +448,11 @@ impl App {
 
     fn details(&self) -> Element<'_, Message> {
         let chevron = if self.details_open { "▾" } else { "▸" };
-        let copy = if self.copied {
-            self.lang.pick("Copied", "Kopyalandı")
-        } else {
-            self.lang.pick("Copy Log", "Günlüğü Kopyala")
-        };
+        let copy =
+            if self.copied { self.lang.t("hub.alert.copied") } else { self.lang.t("hub.alert.copy_log") };
         let header = row![
             button(
-                row![text(chevron), body(self.lang.pick("Technical Details", "Teknik Ayrıntılar"))]
+                row![text(chevron), body(self.lang.t("hub.alert.technical_details"))]
                     .spacing(spacing::SM)
                     .align_y(Alignment::Center)
             )
@@ -544,7 +476,7 @@ impl App {
             meta.push(format!("exit code {code}"));
         }
         let content = if self.log.is_empty() {
-            self.lang.pick("No output was recorded.", "Kayıtlı çıktı yok.").to_owned()
+            self.lang.t("hub.alert.no_output_was_recorded").to_owned()
         } else {
             self.log_text()
         };
@@ -566,9 +498,9 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         let badge = if self.resolved {
-            status_badge(BadgeKind::Ok, self.lang.pick("Resolved", "Çözüldü"))
+            status_badge(BadgeKind::Ok, self.lang.t("hub.alert.resolved"))
         } else {
-            status_badge(BadgeKind::Err, self.lang.pick("Problem", "Sorun"))
+            status_badge(BadgeKind::Err, self.lang.t("hub.alert.problem"))
         };
         let mut page = column![
             row![badge, space::horizontal(), caption(self.payload.failure.subject().unwrap_or(""))]
@@ -582,16 +514,11 @@ impl App {
         }
         let actions = self.payload.failure.actions(self.can_rollback());
         if let Some(tool) = actions.into_iter().find_map(|a| self.missing_tool(a)) {
-            page = page
-                .push(caption(format!("`{tool}` {}", self.lang.pick("is not installed", "kurulu değil"))));
+            page = page.push(caption(format!("`{tool}` {}", self.lang.t("hub.alert.is_not_installed"))));
         }
 
         if self.job.is_some() || self.verifying {
-            page = page.push(caption(format!(
-                "{} {}",
-                spinner(self.spin),
-                self.lang.pick("Working…", "Çalışıyor…")
-            )));
+            page = page.push(caption(format!("{} {}", spinner(self.spin), self.lang.t("hub.alert.working"))));
         }
         if let Some((kind, message)) = &self.status {
             page = page.push(banner(*kind, message.as_str(), None::<Message>));
@@ -612,10 +539,10 @@ impl App {
 
         let dialog = self.confirming.then(|| {
             confirm_card(
-                self.lang.pick("Go back to the previous version?", "Önceki sürüme dönülsün mü?"),
+                self.lang.t("common.go_back_to_previous_version"),
                 crate::app::rollback_explanation(self.lang),
-                self.lang.pick("Cancel", "Vazgeç"),
-                self.lang.pick("Roll Back", "Geri Al"),
+                self.lang.t("common.cancel"),
+                self.lang.t("common.roll_back"),
                 Message::CancelRollback,
                 Message::ConfirmRollback,
             )

@@ -269,12 +269,12 @@ impl Component {
         }
     }
 
-    /// What the toggle controls.
+    /// What the toggle controls: a `koon-i18n` key.
     pub fn toggle_description(self) -> &'static str {
         match self {
-            Self::GameMode => "Feral GameMode daemon (enabled for this user)",
-            Self::MangoHud => "Performance overlay in all Vulkan/OpenGL games (applies after re-login)",
-            Self::Steam => "Start Steam minimised when you log in",
+            Self::GameMode => "hub.main.gamemode_description",
+            Self::MangoHud => "hub.main.mangohud_description",
+            Self::Steam => "hub.main.steam_description",
         }
     }
 

@@ -17,7 +17,7 @@ use koon_ui::typography::{body, caption, title};
 use koon_ui::{BadgeKind, accent_button, banner, ghost_button, spinner};
 
 use crate::alert::app::PKEXEC_DISMISSED;
-use crate::i18n::Lang;
+use koon_i18n::Lang;
 
 /// Waiting for the password prompt and udev.
 const APPLY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -125,7 +125,7 @@ impl App {
     }
 
     pub fn window_title(&self) -> String {
-        format!("Kōon Hub — {}", self.lang.pick("Device access", "Cihaz erişimi"))
+        format!("Kōon Hub — {}", self.lang.t("hub.webhid.device_access"))
     }
 
     pub fn theme(&self) -> Theme {
@@ -176,20 +176,14 @@ impl App {
             }
             Ok(PKEXEC_DISMISSED) => {
                 self.phase = Phase::Ask;
-                self.status = Some((
-                    BadgeKind::Warn,
-                    lang.pick(
-                        "The password prompt was closed. Nothing changed.",
-                        "Parola penceresi kapatıldı. Hiçbir şey değişmedi.",
-                    )
-                    .into(),
-                ));
+                self.status =
+                    Some((BadgeKind::Warn, lang.t("hub.webhid.password_prompt_was_closed_nothing").into()));
             }
             Ok(code) => {
                 self.phase = Phase::Ask;
                 self.status = Some((
                     BadgeKind::Err,
-                    format!("{} ({code})", lang.pick("Access could not be granted", "Erişim verilemedi")),
+                    format!("{} ({code})", lang.t("hub.webhid.access_could_not_be_granted")),
                 ));
             }
             Err(err) => {
@@ -205,24 +199,15 @@ impl App {
         match &self.phase {
             Phase::Ask | Phase::Working => {
                 page = page
-                    .push(title(lang.pick("Allow access to this device?", "Bu cihaza erişime izin verilsin mi?")))
+                    .push(title(lang.t("hub.webhid.allow_access_to_this_device")))
                     .push(body(self.device()))
-                    .push(body(lang.pick(
-                        "A website in Kōon Browser could not open this device, because your account may not use it. \
-                         Allowing it lets websites you approve configure the device, as its vendor's app would.",
-                        "Kōon Tarayıcı'daki bir site bu cihazı açamadı, çünkü hesabınızın onu kullanma izni yok. \
-                         İzin verirseniz, onayladığınız siteler cihazı üreticisinin uygulaması gibi yapılandırabilir.",
-                    )))
-                    .push(caption(lang.pick(
-                        "Programs running in your session will also be able to read and change it. \
-                         You will be asked for your password.",
-                        "Oturumunuzda çalışan programlar da onu okuyup değiştirebilecek. Parolanız sorulacak.",
-                    )));
+                    .push(body(lang.t("hub.webhid.website_in_koon_browser_could")))
+                    .push(caption(lang.t("hub.webhid.programs_running_in_your_session")));
                 if self.phase == Phase::Working {
                     page = page.push(caption(format!(
                         "{} {}",
                         spinner(self.spin),
-                        lang.pick("Waiting for the password…", "Parola bekleniyor…")
+                        lang.t("hub.webhid.waiting_for_password")
                     )));
                 }
                 if let Some((kind, message)) = &self.status {
@@ -232,13 +217,9 @@ impl App {
                 page = page.push(
                     row![
                         space::horizontal(),
-                        ghost_button(
-                            lang.pick("Cancel", "Vazgeç"),
-                            (!working).then_some(Message::Close),
-                            None
-                        ),
+                        ghost_button(lang.t("common.cancel"), (!working).then_some(Message::Close), None),
                         accent_button(
-                            lang.pick("Allow Access", "Erişime İzin Ver"),
+                            lang.t("hub.webhid.allow_access"),
                             (!working).then_some(Message::Allow)
                         ),
                     ]
@@ -247,25 +228,15 @@ impl App {
                 );
             }
             Phase::Done { usable } => {
-                page =
-                    page.push(title(lang.pick("Access granted", "Erişim verildi"))).push(body(self.device()));
+                page = page.push(title(lang.t("hub.webhid.access_granted"))).push(body(self.device()));
                 let next = if *usable {
-                    lang.pick(
-                        "Go back to the browser and connect the device again on the website.",
-                        "Tarayıcıya dönün ve cihazı sitede yeniden bağlayın.",
-                    )
+                    lang.t("hub.webhid.go_back_to_browser_and")
                 } else {
-                    lang.pick(
-                        "Unplug the device and plug it back in, then connect it again on the website.",
-                        "Cihazı çıkarıp yeniden takın, sonra sitede yeniden bağlayın.",
-                    )
+                    lang.t("hub.webhid.unplug_device_and_plug_it")
                 };
                 page = page.push(body(next)).push(
-                    row![
-                        space::horizontal(),
-                        accent_button(lang.pick("Close", "Kapat"), Some(Message::Close))
-                    ]
-                    .align_y(Alignment::Center),
+                    row![space::horizontal(), accent_button(lang.t("common.close"), Some(Message::Close))]
+                        .align_y(Alignment::Center),
                 );
             }
         }

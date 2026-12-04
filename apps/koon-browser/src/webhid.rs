@@ -18,8 +18,10 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use cef::*;
+use koon_i18n::Lang;
 use koon_sys::hidraw::{self, DeviceId};
 
+use crate::locale;
 use crate::paths::APP_ID;
 
 /// The process message from renderer to browser: two ints, vendor and product.
@@ -199,14 +201,14 @@ fn offer_access(id: DeviceId) {
         return;
     }
     let name = nodes.iter().map(|n| n.name.as_str()).find(|n| !n.is_empty()).unwrap_or("");
-    let text = Text::detect();
-    let body = text.body(name, id);
-    let actions = [(GRANT_ACTION, text.grant)];
+    let lang = locale::current();
+    let body = body(lang, name, id);
+    let actions = [(GRANT_ACTION, lang.t("browser.webhid.grant"))];
     let notice = koon_ipc::notify::Notice {
-        app_name: text.app_name,
+        app_name: lang.t("browser.name"),
         app_id: APP_ID,
         icon: "input-keyboard",
-        summary: text.summary,
+        summary: lang.t("browser.webhid.summary"),
         body: &body,
         actions: &actions,
         // Stays until clicked or dismissed. An expired notification counts
@@ -219,13 +221,10 @@ fn offer_access(id: DeviceId) {
     };
     tracing::info!("WebHID: no access to {id}; offering to grant it");
     match runtime.block_on(koon_ipc::notify::notify_and_wait(&notice)) {
-        Ok(Some(action)) if action == GRANT_ACTION => {
-            let arg = id.to_string();
-            match koon_sys::spawn_detached("koon-hub", &["--webhid-access", &arg]) {
-                Ok(_) => tracing::info!("WebHID: started koon-hub --webhid-access {id}"),
-                Err(err) => tracing::warn!("WebHID: could not start Kōon Hub: {err}"),
-            }
-        }
+        Ok(Some(action)) if action == GRANT_ACTION => match grant(id) {
+            Ok(()) => tracing::info!("WebHID: started koon-hub --webhid-access {id}"),
+            Err(err) => tracing::warn!("WebHID: could not start Kōon Hub: {err}"),
+        },
         Ok(_) => tracing::info!("WebHID: the notification for {id} was dismissed"),
         Err(err) => tracing::warn!("WebHID: notification failed: {err}"),
     }
@@ -233,53 +232,15 @@ fn offer_access(id: DeviceId) {
 
 const GRANT_ACTION: &str = "grant";
 
-/// Notification text, English or Turkish until the shared catalogs land.
-struct Text {
-    app_name: &'static str,
-    summary: &'static str,
-    grant: &'static str,
-    turkish: bool,
+/// Starts Kōon Hub's confirmation for `id`.
+pub fn grant(id: DeviceId) -> std::io::Result<()> {
+    locale::spawn_in_session("koon-hub", &["--webhid-access", &id.to_string()])
 }
 
-impl Text {
-    fn detect() -> Self {
-        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-            .iter()
-            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
-        let turkish = locale.as_deref().and_then(|l| l.split(['_', '.', '@', '-']).next()) == Some("tr");
-        Self::new(turkish)
-    }
-
-    fn new(turkish: bool) -> Self {
-        if turkish {
-            Self {
-                app_name: "Kōon Tarayıcı",
-                summary: "Cihaza erişim izni yok",
-                grant: "Erişim ver",
-                turkish,
-            }
-        } else {
-            Self {
-                app_name: "Kōon Browser",
-                summary: "No permission to use this device",
-                grant: "Grant access",
-                turkish,
-            }
-        }
-    }
-
-    fn body(&self, name: &str, id: DeviceId) -> String {
-        let device = if name.is_empty() { id.to_string() } else { format!("{name} ({id})") };
-        if self.turkish {
-            format!(
-                "Bir site {device} cihazını açmak istedi, ancak oturumunuzun bu cihaza erişimi yok. Erişim verdikten sonra sitede tekrar bağlanın."
-            )
-        } else {
-            format!(
-                "A site tried to open {device}, but your session has no access to it. After granting access, connect again in the site."
-            )
-        }
-    }
+/// The notification's text for a device with `name` (possibly empty).
+fn body(lang: Lang, name: &str, id: DeviceId) -> String {
+    let device = if name.is_empty() { id.to_string() } else { format!("{name} ({id})") };
+    lang.tf("browser.webhid.body", &[("device", &device)])
 }
 
 #[cfg(test)]
@@ -297,9 +258,9 @@ mod tests {
     #[test]
     fn notification_text() {
         let id = DeviceId::new(0x2808, 0x0102);
-        assert!(Text::new(false).body("", id).contains("open 2808:0102,"));
-        assert!(Text::new(false).body("Pad", id).contains("open Pad (2808:0102),"));
-        assert!(Text::new(true).body("Pad", id).contains("Pad (2808:0102) cihazını"));
+        assert!(body(Lang::En, "", id).contains("open 2808:0102,"));
+        assert!(body(Lang::En, "Pad", id).contains("open Pad (2808:0102),"));
+        assert!(body(Lang::Tr, "Pad", id).contains("Pad (2808:0102) cihazını"));
     }
 
     #[test]

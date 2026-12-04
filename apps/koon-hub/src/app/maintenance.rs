@@ -5,21 +5,19 @@ use iced::widget::{Column, column, container, row, space};
 use iced::{Alignment, Element, Length};
 use koon_ui::theme::{self, spacing};
 use koon_ui::typography::{body, caption, heading};
-use koon_ui::{
-    BadgeKind, accent_button, banner, ghost_button, glass_card_with, log_viewer, spinner, status_badge,
-};
+use koon_ui::{BadgeKind, accent_button, banner, ghost_button, glass_card_with, spinner, status_badge};
 
 use super::{App, Confirm, Job, JobKind, LogTarget, Message, RunState};
 use crate::alert::app::PKEXEC_DISMISSED;
 use crate::bootc::{Image, SystemImage};
-use crate::i18n::Lang;
 use crate::recipes::{self, RECIPES, SecureBootOutcome};
+use koon_i18n::Lang;
 
 /// Recipe cards per row.
 const COLUMNS: usize = 2;
 
 fn describe(image: &Image, lang: Lang) -> String {
-    let version = image.version.as_deref().unwrap_or(lang.pick("unknown version", "bilinmeyen sürüm"));
+    let version = image.version.as_deref().unwrap_or(lang.t("hub.maintenance.unknown_version"));
     if image.reference.is_empty() { version.to_owned() } else { format!("{version} · {}", image.reference) }
 }
 
@@ -48,71 +46,68 @@ impl App {
         let status = self.system_status();
 
         let badge = if self.checking {
-            let text = lang.pick("Checking", "Denetleniyor");
+            let text = lang.t("hub.maintenance.checking");
             status_badge(BadgeKind::Info, format!("{} {text}", spinner(self.spin)))
         } else if status.reboot_required || self.rolled_back {
-            status_badge(BadgeKind::Warn, lang.pick("Reboot pending", "Yeniden başlatma bekliyor"))
+            status_badge(BadgeKind::Warn, lang.t("hub.maintenance.reboot_pending"))
         } else if status.pending_os_updates > 0 {
-            status_badge(BadgeKind::Info, lang.pick("Update available", "Güncelleme var"))
+            status_badge(BadgeKind::Info, lang.t("hub.maintenance.update_available"))
         } else if self.system_image().is_some() {
-            status_badge(BadgeKind::Ok, lang.pick("Ready", "Hazır"))
+            status_badge(BadgeKind::Ok, lang.t("common.ready"))
         } else {
-            status_badge(BadgeKind::Idle, lang.pick("Unavailable", "Kullanılamıyor"))
+            status_badge(BadgeKind::Idle, lang.t("hub.maintenance.unavailable"))
         };
 
         let content: Element<'_, Message> = match &self.image {
             Some(Ok(image)) => self.image_slots(image),
             Some(Err(err)) => item(
-                lang.pick("System status could not be read", "Sistem durumu okunamadı"),
+                lang.t("hub.maintenance.system_status_could_not_be"),
                 err.clone(),
-                status_badge(BadgeKind::Err, lang.pick("Error", "Hata")),
+                status_badge(BadgeKind::Err, lang.t("hub.maintenance.error")),
             ),
             None => {
                 let detail = if !self.tools.bootc && !self.tools.rpm_ostree {
-                    lang.pick(
-                        "This is not an atomic system: neither bootc nor rpm-ostree is installed.",
-                        "Bu atomik bir sistem değil: bootc da rpm-ostree de kurulu değil.",
-                    )
+                    lang.t("hub.maintenance.this_is_not_atomic_system")
                 } else {
-                    lang.pick("Reading system status…", "Sistem durumu okunuyor…")
+                    lang.t("hub.maintenance.reading_system_status")
                 };
                 caption(detail).into()
             }
         };
 
-        glass_card_with(lang.pick("Operating System", "İşletim Sistemi"), Some(badge), content)
+        glass_card_with(lang.t("hub.maintenance.operating_system"), Some(badge), content)
     }
 
     fn image_slots<'a>(&'a self, image: &'a SystemImage) -> Element<'a, Message> {
         let lang = self.lang;
-        let none = || lang.pick("None", "Yok").to_owned();
+        let none = || lang.t("hub.maintenance.none").to_owned();
 
         let staged_badge = if image.staged.is_some() {
-            status_badge(BadgeKind::Warn, lang.pick("Reboot to apply", "Yeniden başlatınca uygulanır"))
+            status_badge(BadgeKind::Warn, lang.t("hub.maintenance.reboot_to_apply"))
         } else {
-            status_badge(BadgeKind::Idle, lang.pick("Nothing staged", "Hazırlanan yok"))
+            status_badge(BadgeKind::Idle, lang.t("hub.maintenance.nothing_staged"))
         };
         let rollback_badge = if image.rollback_queued || self.rolled_back {
-            status_badge(BadgeKind::Warn, lang.pick("Starts next boot", "Sonraki açılışta başlayacak"))
+            status_badge(BadgeKind::Warn, lang.t("hub.maintenance.starts_next_boot"))
         } else if image.rollback.is_some() {
-            status_badge(BadgeKind::Ok, lang.pick("Available", "Kullanılabilir"))
+            status_badge(BadgeKind::Ok, lang.t("hub.maintenance.available"))
         } else {
-            status_badge(BadgeKind::Idle, lang.pick("Empty", "Boş"))
+            status_badge(BadgeKind::Idle, lang.t("hub.maintenance.empty"))
         };
 
         column![
             item(
-                lang.pick("Running now", "Şu an çalışan"),
+                lang.t("hub.maintenance.running_now"),
                 describe(&image.booted, lang),
-                status_badge(BadgeKind::Ok, lang.pick("Booted", "Açık")),
+                status_badge(BadgeKind::Ok, lang.t("hub.maintenance.booted")),
             ),
             item(
-                lang.pick("Staged update", "Hazırlanan güncelleme"),
+                lang.t("hub.maintenance.staged_update"),
                 image.staged.as_ref().map_or_else(none, |i| describe(i, lang)),
                 staged_badge,
             ),
             item(
-                lang.pick("Previous version (rollback)", "Önceki sürüm (geri alma)"),
+                lang.t("hub.maintenance.previous_version_rollback"),
                 image.rollback.as_ref().map_or_else(none, |i| describe(i, lang)),
                 rollback_badge,
             ),
@@ -124,15 +119,8 @@ impl App {
     fn layered_card<'a>(&'a self, image: &'a SystemImage) -> Element<'a, Message> {
         let lang = self.lang;
         let idle = self.job.is_none() && !self.checking;
-        let mut content = column![body(lang.pick(
-            "Packages were added on top of the system image with rpm-ostree, so bootc has paused: it \
-             cannot update a modified system. Update with rpm-ostree to keep them, or remove them to \
-             return to normal updates.",
-            "Sistem imajının üzerine rpm-ostree ile paket eklendiği için bootc duraklatıldı: \
-             değiştirilmiş bir sistemi güncelleyemez. Paketleri korumak için rpm-ostree ile \
-             güncelleyin veya normal güncellemelere dönmek için kaldırın.",
-        ))]
-        .spacing(spacing::SM);
+        let mut content =
+            column![body(lang.t("hub.maintenance.packages_were_added_on_top"))].spacing(spacing::SM);
         if !image.layered_packages.is_empty() {
             content = content.push(caption(image.layered_packages.join(", ")));
         }
@@ -140,12 +128,12 @@ impl App {
             row![
                 space::horizontal(),
                 ghost_button(
-                    lang.pick("Remove Layered Packages", "Katmanlı Paketleri Kaldır"),
+                    lang.t("hub.maintenance.remove_layered_packages"),
                     (idle && self.tools.rpm_ostree).then_some(Message::Ask(Confirm::ResetLayers)),
                     None,
                 ),
                 accent_button(
-                    lang.pick("Update with rpm-ostree", "rpm-ostree ile Güncelle"),
+                    lang.t("hub.maintenance.update_with_rpm_ostree"),
                     (idle && self.tools.rpm_ostree && !self.rollback_pending())
                         .then_some(Message::StageUpdate),
                 ),
@@ -154,8 +142,8 @@ impl App {
         );
 
         glass_card_with(
-            lang.pick("Layered Packages", "Katmanlı Paketler"),
-            Some(status_badge(BadgeKind::Warn, lang.pick("bootc paused", "bootc duraklatıldı"))),
+            lang.t("hub.maintenance.layered_packages"),
+            Some(status_badge(BadgeKind::Warn, lang.t("hub.maintenance.bootc_paused"))),
             content,
         )
     }
@@ -164,57 +152,39 @@ impl App {
     fn update_summary(&self) -> Option<(BadgeKind, &'static str)> {
         let lang = self.lang;
         if self.rollback_pending() {
-            return Some((
-                BadgeKind::Warn,
-                lang.pick(
-                    "The previous version will start at the next reboot.",
-                    "Bir sonraki açılışta önceki sürüm başlayacak.",
-                ),
-            ));
+            return Some((BadgeKind::Warn, lang.t("common.previous_version_will_start_at")));
         }
         let stage = self.stage?;
         if !stage.finished {
             return Some((
                 BadgeKind::Info,
                 match self.job.as_ref().map(|j| &j.kind) {
-                    Some(JobKind::UpdateFlatpak) => lang.pick("Updating apps…", "Uygulamalar güncelleniyor…"),
-                    _ => lang.pick("Updating the system image…", "Sistem imajı güncelleniyor…"),
+                    Some(JobKind::UpdateFlatpak) => lang.t("hub.maintenance.updating_apps"),
+                    _ => lang.t("hub.maintenance.updating_system_image"),
                 },
             ));
         }
         let failed = |code: Option<i32>| code.is_some_and(|c| c != 0 && c != PKEXEC_DISMISSED);
         let cancelled = [stage.os, stage.flatpak].contains(&Some(PKEXEC_DISMISSED));
-        let (kind, en, tr) = match (failed(stage.os), failed(stage.flatpak)) {
-            (true, true) => (
-                BadgeKind::Err,
-                "The system and app updates failed.",
-                "Sistem ve uygulama güncellemeleri başarısız oldu.",
-            ),
-            (true, false) => {
-                (BadgeKind::Err, "The system image update failed.", "Sistem imajı güncellenemedi.")
-            }
-            (false, true) => (BadgeKind::Err, "The app update failed.", "Uygulamalar güncellenemedi."),
+        let (kind, key) = match (failed(stage.os), failed(stage.flatpak)) {
+            (true, true) => (BadgeKind::Err, "hub.maintenance.system_and_app_updates_failed"),
+            (true, false) => (BadgeKind::Err, "hub.maintenance.system_image_update_failed"),
+            (false, true) => (BadgeKind::Err, "hub.maintenance.app_update_failed"),
             (false, false) if cancelled => return None,
-            (false, false) if self.checking => (BadgeKind::Info, "Reading the result…", "Sonuç okunuyor…"),
-            (false, false) if self.system_image().is_some_and(|i| i.staged.is_some()) => (
-                BadgeKind::Warn,
-                "Update ready. Reboot to start using it.",
-                "Güncelleme hazır. Kullanmaya başlamak için yeniden başlatın.",
-            ),
-            (false, false) if stage.os.is_some() && self.system_image().is_none() => (
-                BadgeKind::Ok,
-                "Update finished. A new system image takes effect after a reboot.",
-                "Güncelleme tamamlandı. Yeni sistem imajı yeniden başlatınca etkin olur.",
-            ),
-            (false, false) if stage.os.is_some() => {
-                (BadgeKind::Ok, "The system and apps are up to date.", "Sistem ve uygulamalar güncel.")
+            (false, false) if self.checking => (BadgeKind::Info, "hub.maintenance.reading_result"),
+            (false, false) if self.system_image().is_some_and(|i| i.staged.is_some()) => {
+                (BadgeKind::Warn, "hub.maintenance.update_ready_reboot_to_start")
             }
+            (false, false) if stage.os.is_some() && self.system_image().is_none() => {
+                (BadgeKind::Ok, "common.update_finished_new_system_image")
+            }
+            (false, false) if stage.os.is_some() => (BadgeKind::Ok, "hub.maintenance.system_and_apps_are_up"),
             (false, false) if stage.flatpak.is_some() => {
-                (BadgeKind::Ok, "Apps are up to date.", "Uygulamalar güncel.")
+                (BadgeKind::Ok, "hub.maintenance.apps_are_up_to_date")
             }
             (false, false) => return None,
         };
-        Some((kind, lang.pick(en, tr)))
+        Some((kind, lang.t(key)))
     }
 
     fn update_card(&self) -> Element<'_, Message> {
@@ -227,8 +197,8 @@ impl App {
             && !self.rolled_back
             && self.system_image().is_some_and(SystemImage::can_rollback);
 
-        let stage_label = lang.pick("Check & Stage Update", "Güncellemeyi Denetle ve Hazırla");
-        let rollback_label = lang.pick("Rollback to Previous Version", "Önceki Sürüme Geri Dön");
+        let stage_label = lang.t("hub.maintenance.check_stage_update");
+        let rollback_label = lang.t("hub.maintenance.rollback_to_previous_version");
         // No spacer in here: a filling one would force the row to wrap early.
         let mut actions = row![if upgrading {
             ghost_button(stage_label, None, self.busy_frame(true))
@@ -239,7 +209,7 @@ impl App {
         .align_y(Alignment::Center);
         if self.rolled_back || self.system_status().reboot_required {
             actions = actions.push(accent_button(
-                lang.pick("Reboot Now", "Şimdi Yeniden Başlat"),
+                lang.t("common.reboot_now"),
                 self.job.is_none().then_some(Message::Reboot),
             ));
         }
@@ -250,23 +220,15 @@ impl App {
                 self.busy_frame(rolling_back),
             ))
             .push(ghost_button(
-                lang.pick("Refresh status", "Durumu Yenile"),
+                lang.t("hub.maintenance.refresh_status"),
                 idle.then_some(Message::CheckUpdates),
                 self.busy_frame(self.checking),
             ));
 
         let explanation = if self.engine().is_some() {
-            lang.pick(
-                "Downloads the new system image and updates all apps. The system image changes only \
-                 when you reboot.",
-                "Yeni sistem imajını indirir ve tüm uygulamaları günceller. Sistem imajı ancak yeniden \
-                 başlattığınızda değişir.",
-            )
+            lang.t("hub.maintenance.downloads_new_system_image_and")
         } else {
-            lang.pick(
-                "Updates all apps. There is no system image to update here.",
-                "Tüm uygulamaları günceller. Burada güncellenecek bir sistem imajı yok.",
-            )
+            lang.t("hub.maintenance.updates_all_apps_there_is")
         };
         let mut content = column![caption(explanation)].spacing(spacing::SM);
         if let Some((kind, text)) = self.update_summary() {
@@ -274,11 +236,7 @@ impl App {
         }
         content = content.push(actions.wrap()).push(self.updates_log_view());
 
-        glass_card_with(
-            lang.pick("Updates & Rollback", "Güncelleme ve Geri Alma"),
-            None::<Element<'_, Message>>,
-            content,
-        )
+        glass_card_with(lang.t("hub.maintenance.updates_rollback"), None::<Element<'_, Message>>, content)
     }
 
     fn setup_card(&self) -> Element<'_, Message> {
@@ -289,11 +247,7 @@ impl App {
                 row(chunk.iter().map(|&i| self.recipe_card(i))).spacing(spacing::MD).width(Length::Fill),
             );
         }
-        glass_card_with(
-            self.lang.pick("Hardware & Setup", "Donanım ve Kurulum"),
-            None::<Element<'_, Message>>,
-            grid,
-        )
+        glass_card_with(self.lang.t("hub.maintenance.hardware_setup"), None::<Element<'_, Message>>, grid)
     }
 
     fn recipe_card(&self, i: usize) -> Element<'_, Message> {
@@ -301,9 +255,9 @@ impl App {
         let (def, card) = (&RECIPES[i], &self.recipes[i]);
         let running = matches!(&self.job, Some(Job { kind: JobKind::Recipe(j), .. }) if *j == i);
         let (kind, label) = match &card.available {
-            Err(_) => (BadgeKind::Idle, lang.pick("Unavailable", "Kullanılamıyor").to_owned()),
+            Err(_) => (BadgeKind::Idle, lang.t("hub.maintenance.unavailable").to_owned()),
             Ok(()) if running => {
-                (BadgeKind::Info, format!("{} {}", spinner(self.spin), lang.pick("Running", "Çalışıyor")))
+                (BadgeKind::Info, format!("{} {}", spinner(self.spin), lang.t("common.running")))
             }
             Ok(()) => card.state.badge(lang),
         };
@@ -329,12 +283,12 @@ impl App {
         }
 
         let button = if running {
-            ghost_button(lang.pick("Running", "Çalışıyor"), None, Some(self.spin))
+            ghost_button(lang.t("common.running"), None, Some(self.spin))
         } else {
             let label = if card.state == RunState::Succeeded {
-                lang.pick("Run again", "Yeniden Çalıştır")
+                lang.t("hub.maintenance.run_again")
             } else {
-                lang.pick("Run", "Çalıştır")
+                lang.t("hub.maintenance.run")
             };
             let message = if def.confirm.is_some() {
                 Message::Ask(Confirm::Recipe(i))
@@ -343,11 +297,10 @@ impl App {
             };
             accent_button(label, (self.job.is_none() && card.available.is_ok()).then_some(message))
         };
-        col = col.push(row![space::horizontal(), button]).push(log_viewer(
+        col = col.push(row![space::horizontal(), button]).push(self.log_view(
             &card.log,
             card.log_open,
-            Message::ToggleLog(LogTarget::Recipe(i)),
-            Some(Message::ClearLog(LogTarget::Recipe(i))),
+            LogTarget::Recipe(i),
         ));
 
         container(col).padding(spacing::MD).width(Length::Fill).style(theme::panel).into()
@@ -356,38 +309,24 @@ impl App {
     fn secure_boot_result(&self, outcome: SecureBootOutcome) -> Element<'_, Message> {
         let lang = self.lang;
         match outcome {
-            SecureBootOutcome::Off => banner(
-                BadgeKind::Ok,
-                lang.pick(
-                    "Secure Boot is off, so no key is needed.",
-                    "Secure Boot kapalı, anahtar gerekmiyor.",
-                ),
-                None::<Message>,
-            ),
-            SecureBootOutcome::AlreadyEnrolled => banner(
-                BadgeKind::Ok,
-                lang.pick("The key is already enrolled.", "Anahtar zaten kayıtlı."),
-                None::<Message>,
-            ),
+            SecureBootOutcome::Off => {
+                banner(BadgeKind::Ok, lang.t("hub.maintenance.secure_boot_is_off_so"), None::<Message>)
+            }
+            SecureBootOutcome::AlreadyEnrolled => {
+                banner(BadgeKind::Ok, lang.t("hub.maintenance.key_is_already_enrolled"), None::<Message>)
+            }
             SecureBootOutcome::Queued => {
                 let steps = recipes::mok_steps(lang)
                     .into_iter()
                     .enumerate()
                     .map(|(n, step)| body(format!("{}. {step}", n + 1)).into());
                 column![
-                    banner(
-                        BadgeKind::Warn,
-                        lang.pick(
-                            "Key queued. Finish on the next boot:",
-                            "Anahtar sırada. Sonraki açılışta tamamlayın:"
-                        ),
-                        None::<Message>,
-                    ),
+                    banner(BadgeKind::Warn, lang.t("common.key_queued_finish_on_next"), None::<Message>,),
                     column(steps).spacing(spacing::XS),
                     row![
                         space::horizontal(),
                         accent_button(
-                            lang.pick("Reboot Now", "Şimdi Yeniden Başlat"),
+                            lang.t("common.reboot_now"),
                             self.job.is_none().then_some(Message::Reboot),
                         ),
                     ],

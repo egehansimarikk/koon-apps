@@ -77,6 +77,12 @@ fn open_tab(browser: &Browser, url: String) {
     }
 }
 
+/// Calls `f` for every open tab.
+pub fn for_each(f: impl Fn(&Browser)) {
+    let browsers = STATE.with(|s| s.borrow().browsers.clone());
+    browsers.iter().for_each(f);
+}
+
 /// `CefLifeSpanHandler::OnAfterCreated`.
 pub fn created(browser: &Browser) {
     let url = STATE.with(|s| {

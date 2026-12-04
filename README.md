@@ -24,7 +24,7 @@ bind = SUPER, V, exec, koon-clip --toggle
 
 ### System maintenance and error alerts
 
-`koon-hub` opens on **System & Maintenance**: the booted, staged and previous system images, **Check & Stage Update** (`bootc upgrade`, then `flatpak update`), **Rollback to Previous Version**, and the `ujust` setup recipes (Secure Boot key, gaming, codecs, boot options, audio). Privileged steps ask for a password through the desktop's polkit agent. A system with layered `rpm-ostree` packages is updated with `rpm-ostree` instead. The new text is in Turkish on `tr` locales and English otherwise.
+`koon-hub` opens on **System & Maintenance**: the booted, staged and previous system images, **Check & Stage Update** (`bootc upgrade`, then `flatpak update`), **Rollback to Previous Version**, and the `ujust` setup recipes (Secure Boot key, gaming, codecs, boot options, audio). Privileged steps ask for a password through the desktop's polkit agent. A system with layered `rpm-ostree` packages is updated with `rpm-ostree` instead.
 
 `koon-hub --watch-errors` watches `bootc-fetch-apply-updates`, `supergfxd`, `nvidia-powerd`, `bluetooth` and `NetworkManager`, and the user's `pipewire`, `pipewire-pulse` and `wireplumber`. When one fails it sends a notification and opens a dialog with recovery buttons and the journal. Tasks that fail inside the hub open the same dialog. It uses only systemd, D-Bus and XDG autostart, so it works on any desktop. Compositors that do not run XDG autostart (labwc, for example) must start it themselves.
 
@@ -43,6 +43,12 @@ koon-hub --alert --unit pipewire.service --user --dry-run
 ```
 
 A payload is JSON with a `kind` of `unit_failed` (with `unit` and `scope`), `os_update_failed`, `flatpak_update_failed`, `rollback_failed`, `layer_reset_failed`, `recipe_failed` (with `recipe`), `install_failed` (with `component`), `low_disk_space` (with `mount`, `free_bytes` and `critical`) or `gpu_driver` (with `cause`: `secure_boot` or `driver`), plus optional `exit_code` and `log`.
+
+### Languages
+
+`koon-hub` and Kōon Browser speak English, Turkish, German, Russian, French, Spanish and Japanese. They use the language in `~/.config/koon/locale.json` (`{"schema": 1, "language": "de"}`, or `"auto"`), else `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` or `LANG`, else `/etc/locale.conf`, else English. `koon://settings` in the browser writes that file. The other five apps are in English. Command output and most error details in the hub stay in English too.
+
+The strings are in `crates/koon-i18n/locales/`; a test checks that every language has the same keys, placeholders and plural forms as English.
 
 ### D-Bus
 
@@ -69,10 +75,15 @@ Three entries are installed to `/etc/xdg/autostart` by a system-wide install:
 | `~/Videos/Clips` | Replay clips |
 | `~/.local/share/koon-clip/` | Clipboard history and quick notes |
 | `~/.config/koon/theme.json` | Wallpaper and accent palette |
+| `~/.config/koon/locale.json` | Language override |
 
 ## Kōon Browser
 
 `apps/koon-browser` is a web browser built on Chromium through [CEF](https://bitbucket.org/chromiumembedded/cef) and the [`cef`](https://crates.io/crates/cef) crate. It has Chromium's own tabs, address bar, downloads, bookmarks and permission prompts, including the WebHID device chooser that keyboard and mouse configurators (VIA, QMK, Wooting and others) need. It opens on a dark Kōon new tab page (`koon://newtab`).
+
+**Kōon pages.** `koon://settings` holds what Kōon adds: language, hardware acceleration, access to connected HID devices (the same grant as the notification below, for when none appeared) and Widevine status. `koon://about` shows versions, licenses and limits. Everything else is in Chromium's own settings. Web pages cannot open or frame `koon://` pages.
+
+**Language and accent.** Chromium's menus follow the language above; a change reaches them on the next start, `koon://` pages at once. The accent comes from `theme.json` and `org.koon.Wall`, and a new wallpaper recolors the running browser. Without either it is Kōon Sky. A preset pinned in `shell.toml` (`[appearance] accent`, as set in Kōon Settings) wins over the wallpaper.
 
 It is released on its own, not in the suite's tarball: tags `browser-v*` publish `koon-browser-linux-x86_64.tar.gz`, a tree to copy to `/` (`usr/bin/koon-browser`, the program and CEF in `usr/lib/koon-browser/`, the desktop entry `org.koon.Browser`, its icon and licenses).
 
@@ -80,6 +91,7 @@ It is released on its own, not in the suite's tarball: tags `browser-v*` publish
 | --- | --- |
 | `~/.local/share/koon-browser/` | Profile: bookmarks, history, cookies, saved passwords, site permissions, and `WidevineCdm/` once installed |
 | `~/.cache/koon-browser/` | HTTP cache and `chromium.log` |
+| `~/.config/koon/browser.json` | The browser's own options (`hardware_acceleration`) |
 | `~/.config/koon/browser-flags.conf` | Extra Chromium switches, whitespace-separated (`#` comments), for example `--disable-gpu` |
 
 `koon-browser [--new-window] [URL|FILE]...` opens tabs; a second start hands them to the running browser. It picks Wayland or X11 by itself; `KOON_BROWSER_OZONE=x11` or `wayland` forces one. Policies shipped in `usr/lib/koon-browser/policies/` set the new tab page and turn off Google sign-in, sync and usage reports.
@@ -95,6 +107,7 @@ Limits of the stock CEF builds it uses: no H.264 or AAC (YouTube plays VP9/AV1 a
 | Crate | Role |
 | --- | --- |
 | `crates/koon-ui` | Shared theme, typography, widgets and live accent updates |
+| `crates/koon-i18n` | Message catalogs and language selection for `koon-hub` and `koon-browser` |
 | `crates/koon-ipc` | D-Bus services, client proxies and shared types (`org.koon.*`) |
 | `crates/koon-sys` | Process execution, XDG paths, atomic writes, `pkexec` elevation (no GUI dependency) |
 | `crates/koon-dist` | Release manifest: binaries, desktop entries and tarball layout, checked by tests |

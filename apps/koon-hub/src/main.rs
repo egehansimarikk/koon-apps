@@ -14,7 +14,6 @@ mod backend;
 mod bootc;
 mod cli;
 mod health;
-mod i18n;
 mod parsers;
 mod recipes;
 #[cfg(test)]
@@ -27,7 +26,7 @@ use std::process::ExitCode;
 
 use app::App;
 use cli::Mode;
-use i18n::Lang;
+use koon_i18n::Lang;
 use tracing_subscriber::EnvFilter;
 
 const EXIT_FAILURE: u8 = 1;

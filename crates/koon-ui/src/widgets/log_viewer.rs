@@ -90,6 +90,11 @@ impl LogBuffer {
         self.lines.iter()
     }
 
+    /// Lines the viewer does not show: evicted, or above the visible tail.
+    pub fn hidden(&self) -> usize {
+        self.dropped + self.len().saturating_sub(Self::VISIBLE_LINES)
+    }
+
     pub fn last(&self) -> Option<&LogLine> {
         self.lines.back()
     }
@@ -145,27 +150,59 @@ fn line_style(stream: LogStream) -> impl Fn(&Theme) -> text::Style {
     move |theme| text::Style { color: Some(line_color(stream, theme)) }
 }
 
-/// A collapsible drawer showing command output.
-///
-/// Consecutive lines of the same stream are merged into one text block to
-/// keep the widget tree small; only the last [`LogBuffer::VISIBLE_LINES`]
-/// lines are rendered. The view sticks to the bottom as output arrives.
+/// The drawer's wording, for apps that translate it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLabels {
+    /// The header, including the line count.
+    pub summary: String,
+    pub clear: String,
+    /// Shown above the output when [`LogBuffer::hidden`] is not zero.
+    pub hidden: String,
+    pub empty: String,
+}
+
+impl LogLabels {
+    pub fn english(log: &LogBuffer) -> Self {
+        Self {
+            summary: match log.len() {
+                0 => "Output".to_owned(),
+                1 => "Output · 1 line".to_owned(),
+                n => format!("Output · {n} lines"),
+            },
+            clear: "Clear".to_owned(),
+            hidden: format!("… {} earlier lines hidden", log.hidden()),
+            empty: "No output yet.".to_owned(),
+        }
+    }
+}
+
+/// [`log_viewer_with`] in English.
 pub fn log_viewer<'a, M: Clone + 'a>(
     log: &'a LogBuffer,
     expanded: bool,
     on_toggle: M,
     on_clear: Option<M>,
 ) -> Element<'a, M> {
+    log_viewer_with(log, expanded, on_toggle, on_clear, LogLabels::english(log))
+}
+
+/// A collapsible drawer showing command output.
+///
+/// Consecutive lines of the same stream are merged into one text block to
+/// keep the widget tree small; only the last [`LogBuffer::VISIBLE_LINES`]
+/// lines are rendered. The view sticks to the bottom as output arrives.
+pub fn log_viewer_with<'a, M: Clone + 'a>(
+    log: &'a LogBuffer,
+    expanded: bool,
+    on_toggle: M,
+    on_clear: Option<M>,
+    labels: LogLabels,
+) -> Element<'a, M> {
     let chevron = if expanded { "▾" } else { "▸" };
-    let summary = match log.len() {
-        0 => "Output".to_owned(),
-        1 => "Output · 1 line".to_owned(),
-        n => format!("Output · {n} lines"),
-    };
 
     let mut header = row![
         button(
-            row![text(chevron).size(14), typography::caption(summary)]
+            row![text(chevron).size(14), typography::caption(labels.summary)]
                 .spacing(spacing::SM)
                 .align_y(Alignment::Center)
         )
@@ -185,7 +222,7 @@ pub fn log_viewer<'a, M: Clone + 'a>(
 
     if let Some(msg) = on_clear {
         header = header.push(
-            button(typography::caption("Clear"))
+            button(typography::caption(labels.clear))
                 .padding(0)
                 .style(theme::link_button)
                 .on_press_maybe((!log.is_empty()).then_some(msg)),
@@ -205,11 +242,11 @@ pub fn log_viewer<'a, M: Clone + 'a>(
     }
 
     let mut body = column![].spacing(0).width(Length::Fill);
-    if skip + log.dropped() > 0 {
-        body = body.push(typography::caption(format!("… {} earlier lines hidden", skip + log.dropped())));
+    if log.hidden() > 0 {
+        body = body.push(typography::caption(labels.hidden));
     }
     if blocks.is_empty() {
-        body = body.push(typography::caption("No output yet."));
+        body = body.push(typography::caption(labels.empty));
     }
     for (stream, block) in blocks {
         body = body.push(text(block).font(Font::MONOSPACE).size(SIZE_MONO).style(line_style(stream)));

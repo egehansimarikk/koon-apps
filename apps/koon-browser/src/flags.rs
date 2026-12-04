@@ -1,5 +1,6 @@
 //! Chromium switches the browser process adds to its own command line.
 
+use crate::options::Options;
 use crate::paths::{APP_ID, Paths};
 
 /// One switch: `--name` or `--name=value`.
@@ -45,7 +46,12 @@ pub fn parse_flags_file(text: &str) -> (Vec<Switch>, Vec<String>) {
 
 /// The switches for this start. `ozone` is `$KOON_BROWSER_OZONE`; the user's
 /// own switches come last so that they win.
-pub fn browser_switches(paths: &Paths, ozone: Option<&str>, user: Vec<Switch>) -> Vec<Switch> {
+pub fn browser_switches(
+    paths: &Paths,
+    options: Options,
+    ozone: Option<&str>,
+    user: Vec<Switch>,
+) -> Vec<Switch> {
     let cache = paths.cache.to_string_lossy();
     let mut switches = vec![
         // The window's Wayland app_id and X11 WM_CLASS.
@@ -55,6 +61,9 @@ pub fn browser_switches(paths: &Paths, ozone: Option<&str>, user: Vec<Switch>) -
         // Widevine CDM is installed by Kōon Hub when the user asks for it.
         Switch::new("disable-component-update", None),
     ];
+    if !options.hardware_acceleration {
+        switches.push(Switch::new("disable-gpu", None));
+    }
     match ozone {
         Some(platform @ ("x11" | "wayland")) => switches.push(Switch::new("ozone-platform", Some(platform))),
         Some(other) if !other.is_empty() => {
@@ -104,13 +113,17 @@ mod tests {
         let paths = Paths::from_dirs(Path::new("/d"), Path::new("/c"), Path::new("/f"), PathBuf::from("/i"));
         let names = |s: &[Switch]| s.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
 
-        let s = browser_switches(&paths, None, vec![]);
+        let on = Options::default();
+        let s = browser_switches(&paths, on, None, vec![]);
         assert_eq!(names(&s), ["class", "disk-cache-dir", "disable-component-update"]);
         assert_eq!(s[0].value.as_deref(), Some("org.koon.Browser"));
         assert_eq!(s[1].value.as_deref(), Some("/c/koon-browser"));
 
-        let s = browser_switches(&paths, Some("x11"), vec![Switch::new("disable-gpu", None)]);
+        let s = browser_switches(&paths, on, Some("x11"), vec![Switch::new("disable-gpu", None)]);
         assert_eq!(names(&s)[3..], ["ozone-platform", "disable-gpu"]);
-        assert_eq!(names(&browser_switches(&paths, Some("mir"), vec![])).len(), 3);
+        assert_eq!(names(&browser_switches(&paths, on, Some("mir"), vec![])).len(), 3);
+
+        let off = Options { hardware_acceleration: false };
+        assert_eq!(names(&browser_switches(&paths, off, None, vec![]))[3..], ["disable-gpu"]);
     }
 }

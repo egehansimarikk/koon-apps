@@ -17,7 +17,7 @@ use tracing::{info, warn};
 
 use crate::alert::{self, Failure, Payload, Scope};
 use crate::health::Health;
-use crate::i18n::Lang;
+use koon_i18n::Lang;
 
 const SYSTEM_UNITS: [&str; 5] = [
     "bootc-fetch-apply-updates.service",

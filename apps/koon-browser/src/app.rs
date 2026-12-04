@@ -3,8 +3,9 @@
 
 use std::cell::RefCell;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use cef::wrapper::byte_read_handler::{ByteReadHandler, ByteStream};
 use cef::wrapper::stream_resource_handler::StreamResourceHandler;
 use cef::*;
 
@@ -12,16 +13,14 @@ use crate::cli::{self, Launch};
 use crate::client::KoonClient;
 use crate::flags::Switch;
 use crate::webhid::KoonRenderProcess;
-use crate::{pages, tabs};
-
-/// Kōon Sky, the accent until theme syncing lands.
-const ACCENT: u32 = 0x38bdf8;
+use crate::{pages, tabs, theme};
 
 /// What the browser process was started with. Subprocesses have none.
 #[derive(Debug)]
 pub struct Config {
     pub launch: Launch,
     pub switches: Vec<Switch>,
+    pub pages: Arc<pages::Context>,
 }
 
 wrap_app! {
@@ -56,6 +55,8 @@ wrap_app! {
                 SchemeOptions::SECURE,
                 SchemeOptions::CORS_ENABLED,
                 SchemeOptions::FETCH_ENABLED,
+                // Only koon:// pages may display or link to koon:// pages.
+                SchemeOptions::DISPLAY_ISOLATED,
             ]
             .iter()
             .fold(0, |acc, option| acc | *option.as_ref() as i32);
@@ -83,13 +84,13 @@ wrap_browser_process_handler! {
         fn on_context_initialized(&self) {
             *self.client.borrow_mut() = Some(KoonClient::new());
 
-            let mut factory = KoonSchemeFactory::new();
+            let mut factory = KoonSchemeFactory::new(self.config.pages.clone());
             if register_scheme_handler_factory(Some(&CefString::from(pages::SCHEME)), None, Some(&mut factory)) != 1 {
                 tracing::error!("could not register the koon:// scheme");
             }
-            if let Some(context) = request_context_get_global_context() {
-                context.set_chrome_color_scheme(ColorVariant::DARK, 0xff00_0000 | ACCENT);
-            }
+            theme::load();
+            theme::apply();
+            theme::watch();
 
             let cwd = std::env::current_dir().unwrap_or_else(|_| koon_sys::home_dir());
             let urls = resolve_targets(&self.config.launch.targets, &cwd);
@@ -135,9 +136,12 @@ fn resolve_targets(targets: &[String], cwd: &Path) -> Vec<String> {
 }
 
 wrap_scheme_handler_factory! {
-    struct KoonSchemeFactory;
+    struct KoonSchemeFactory {
+        context: Arc<pages::Context>,
+    }
 
     impl SchemeHandlerFactory {
+        // Called on CEF's IO thread.
         fn create(
             &self,
             _browser: Option<&mut Browser>,
@@ -145,12 +149,46 @@ wrap_scheme_handler_factory! {
             _scheme_name: Option<&CefString>,
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
-            let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
-            let page = pages::resolve(&url);
-            // The body is static, so the reader may point into it.
-            let stream = stream_reader_create_for_data(page.body.as_ptr().cast_mut(), page.body.len())?;
-            let status_text = if page.status == 200 { "OK" } else { "Not Found" };
-            Some(StreamResourceHandler::new(page.status, status_text.into(), page.mime.into(), None, Some(stream)))
+            let request = request?;
+            let url = CefString::from(&request.url()).to_string();
+            let method = CefString::from(&request.method()).to_string();
+            let form = request.post_data().map(|data| post_bytes(&data)).unwrap_or_default();
+            respond(pages::handle(&self.context, &method, &url, &form))
         }
     }
+}
+
+/// A posted body, up to what a settings form can need.
+fn post_bytes(data: &PostData) -> Vec<u8> {
+    const LIMIT: usize = 4096;
+    let mut elements = vec![None; data.element_count()];
+    data.elements(Some(&mut elements));
+    let mut out = Vec::new();
+    for element in elements.into_iter().flatten() {
+        let length = element.bytes_count().min(LIMIT.saturating_sub(out.len()));
+        if length > 0 {
+            let start = out.len();
+            out.resize(start + length, 0);
+            let copied = element.bytes(length, out[start..].as_mut_ptr());
+            out.truncate(start + copied.min(length));
+        }
+    }
+    out
+}
+
+fn respond(page: pages::Page) -> Option<ResourceHandler> {
+    let mut reader = ByteReadHandler::new(Arc::new(Mutex::new(ByteStream::new(page.body))));
+    let stream = stream_reader_create_for_handler(Some(&mut reader))?;
+    let mut headers = CefStringMultimap::new();
+    headers.append("Content-Security-Policy", pages::CONTENT_POLICY);
+    headers.append("X-Frame-Options", "DENY");
+    headers.append("Cache-Control", "no-store");
+    let status_text = if page.status == 200 { "OK" } else { "Not Found" };
+    Some(StreamResourceHandler::new(
+        page.status,
+        status_text.into(),
+        page.mime.into(),
+        Some(headers),
+        Some(stream),
+    ))
 }

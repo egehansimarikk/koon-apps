@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 pub use model::{Failure, Payload, Scope, valid_unit_name};
 
 use crate::cli::AlertSource;
-use crate::i18n::Lang;
+use koon_i18n::Lang;
 
 /// Desktop file id, so notifications carry the hub's name and icon.
 const APP_ID: &str = "org.koon.Hub";

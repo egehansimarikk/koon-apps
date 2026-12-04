@@ -16,6 +16,8 @@ pub struct Paths {
     pub cache: PathBuf,
     /// Extra Chromium switches chosen by the user.
     pub flags_file: PathBuf,
+    /// `koon://settings` choices.
+    pub options_file: PathBuf,
     /// The directory of the binary and the CEF runtime files.
     pub install_dir: PathBuf,
 }
@@ -34,8 +36,16 @@ impl Paths {
             profile: data.join("koon-browser"),
             cache: cache.join("koon-browser"),
             flags_file: config.join("koon/browser-flags.conf"),
+            options_file: config.join("koon/browser.json"),
             install_dir,
         }
+    }
+
+    /// Where the shipped licenses are, next to the install directory
+    /// (`/usr/lib/koon-browser` → `/usr/share/licenses/koon-browser`).
+    pub fn licenses_dir(&self) -> PathBuf {
+        let prefix = self.install_dir.parent().and_then(Path::parent).unwrap_or(Path::new("/usr"));
+        prefix.join("share/licenses/koon-browser")
     }
 
     /// Chrome policies shipped with the browser (`policies/managed/*.json`
