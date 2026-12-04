@@ -1,0 +1,6 @@
+{
+  "kind": "gpu_driver",
+  "cause": "driver",
+  "exit_code": 1,
+  "log": "akmods: Building nvidia kmod failed; see /var/cache/akmods/nvidia/\nakmods.service: Failed with result 'exit-code'."
+}

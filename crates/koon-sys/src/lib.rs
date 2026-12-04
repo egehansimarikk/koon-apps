@@ -3,6 +3,7 @@
 //! * [`cmd`] — `which`, captured [`run`]/[`run_ok`] and streamed
 //!   [`stream_command`] process execution.
 //! * [`fs`] — XDG directories and atomic file writes.
+//! * [`pci`] — read-only sysfs queries for PCI devices.
 //! * [`privilege`] — `pkexec` elevation for GUI-launched privileged commands.
 //!
 //! This crate deliberately has no GUI dependency so it can be used from
@@ -10,6 +11,7 @@
 
 pub mod cmd;
 pub mod fs;
+pub mod pci;
 pub mod privilege;
 
 pub use cmd::{

@@ -1,0 +1,5 @@
+{
+  "kind": "gpu_driver",
+  "cause": "secure_boot",
+  "log": "PKCS#7 signature not signed with a trusted key\nmodprobe: ERROR: could not insert 'nvidia': Key was rejected by service"
+}

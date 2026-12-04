@@ -294,6 +294,13 @@ pub enum ClipRequest {
     Hide,
 }
 
+/// Control request received over `org.koon.Hub`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubRequest {
+    /// Show the System & Maintenance tab.
+    ShowMaintenance,
+}
+
 /// Control request received over `org.koon.Audio`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioRequest {
