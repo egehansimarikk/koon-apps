@@ -91,6 +91,7 @@ wrap_browser_process_handler! {
             theme::load();
             theme::apply();
             theme::watch();
+            crate::updates::start(self.config.pages.paths.clone());
 
             let cwd = std::env::current_dir().unwrap_or_else(|_| koon_sys::home_dir());
             let urls = resolve_targets(&self.config.launch.targets, &cwd);

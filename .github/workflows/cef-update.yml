@@ -1,0 +1,89 @@
+name: CEF update
+
+# Looks for a newer stable CEF build every day, and opens (or refreshes) one
+# pull request on the cef-update branch. Merging it releases nothing: tag
+# browser-v<version> on the merged commit, then bump the pin in koon-os.
+#
+# The repository must allow it: Settings > Actions > General > "Allow GitHub
+# Actions to create and approve pull requests".
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: cef-update
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Same runner and requirements as browser-release.yml.
+jobs:
+  update:
+    name: Update CEF
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Find a newer build
+        id: find
+        run: |
+          version="$(scripts/update-cef.sh --check)"
+          # Already proposed: do not rebuild it every day.
+          if [[ -n "$version" ]] && git fetch --quiet origin cef-update 2>/dev/null &&
+              git show FETCH_HEAD:apps/koon-browser/cef.env | grep -qxF "CEF_RUNTIME_VERSION=$version"; then
+              echo "$version is already on the cef-update branch"
+              version=
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Update the pins
+        if: steps.find.outputs.version
+        run: scripts/update-cef.sh
+
+      # A failure still opens the pull request, marked as needing work.
+      - name: Build and verify
+        id: build
+        if: steps.find.outputs.version
+        continue-on-error: true
+        run: |
+          make browser-lint
+          make browser-test
+          make browser-dist
+          make browser-dist-check
+          make browser-smoke
+
+      - name: Open the pull request
+        if: steps.find.outputs.version
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: cef-update
+          delete-branch: true
+          add-paths: |
+            Cargo.toml
+            Cargo.lock
+            apps/koon-browser/Cargo.toml
+            apps/koon-browser/cef.env
+            .github/release-notes/browser-v*.md
+          commit-message: 'build(browser): update CEF to ${{ steps.find.outputs.version }}'
+          title: >-
+            ${{ steps.build.outcome == 'success' && 'build(browser): update CEF to' || '[needs work] CEF' }}
+            ${{ steps.find.outputs.version }}
+          body: |
+            New stable CEF build: `${{ steps.find.outputs.version }}`.
+
+            Lint, tests, packaging and the headless smoke test: **${{ steps.build.outcome }}**
+            ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})).
+
+            CEF releases carry Chromium security fixes. After merging:
+            1. Tag `browser-v<version>` (see `apps/koon-browser/Cargo.toml`) on the merged commit.
+            2. Bump `VERSION` and `SHA256` in koon-os's `files/scripts/koon-browser.sh`.

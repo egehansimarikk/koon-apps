@@ -91,16 +91,28 @@ It is released on its own, not in the suite's tarball: tags `browser-v*` publish
 | --- | --- |
 | `~/.local/share/koon-browser/` | Profile: bookmarks, history, cookies, saved passwords, site permissions, and `WidevineCdm/` once installed |
 | `~/.cache/koon-browser/` | HTTP cache and `chromium.log` |
-| `~/.config/koon/browser.json` | The browser's own options (`hardware_acceleration`) |
+| `~/.config/koon/browser.json` | The browser's own options (`hardware_acceleration`, `update_check`) |
 | `~/.config/koon/browser-flags.conf` | Extra Chromium switches, whitespace-separated (`#` comments), for example `--disable-gpu` |
 
 `koon-browser [--new-window] [URL|FILE]...` opens tabs; a second start hands them to the running browser. It picks Wayland or X11 by itself; `KOON_BROWSER_OZONE=x11` or `wayland` forces one. Policies shipped in `usr/lib/koon-browser/policies/` set the new tab page and turn off Google sign-in, sync and usage reports.
 
 **WebHID devices.** Opening a device needs read and write access to its `/dev/hidraw*` node. Kōon OS grants that for common keyboards and mice. When a site is refused any other connected device, the browser shows a notification with **Grant access**. That button runs `koon-hub --webhid-access VVVV:PPPP`, which asks for confirmation and a password, then adds one line for the device to `/etc/udev/rules.d/70-koon-webhid-user.rules`. Delete the line and run `udevadm control --reload` to take access back. Sites keep their permission across restarts only for devices that report a serial number.
 
+**Updates.** The browser does not update itself: it arrives with the OS image. It says so on the new tab page, and with one notification, when `rpm-ostree status` shows a staged deployment (restart to apply it) or GitHub has a newer `browser-v*` release (check for system updates). Both lead to Kōon Hub. GitHub is asked once a day with `curl`, without any identifier; `koon://settings` turns the whole notice off.
+
 **DRM video.** Kōon OS does not include Widevine. Install it from Kōon Hub (**Apps & Gaming**, **Media & DRM Support**), then restart the browser. Protected VP9 video plays; services that send only H.264 do not.
 
 Limits of the stock CEF builds it uses: no H.264 or AAC (YouTube plays VP9/AV1 and Opus; Twitch does not play), no Google Safe Browsing warnings, and window titles end in "Chromium".
+
+### Releasing the browser
+
+1. Set `version` in `apps/koon-browser/Cargo.toml`, run `cargo update --offline -w`, and write `.github/release-notes/browser-v<version>.md`.
+2. Push the tag `browser-v<version>`. `.github/workflows/browser-release.yml` lints, tests, packages, verifies, loads `koon://newtab` headless and publishes the tarball with its `.sha256`. It does not become the repository's "latest" release.
+3. In koon-os, set `VERSION` and `SHA256` in `files/scripts/koon-browser.sh`.
+
+**CEF updates.** `.github/workflows/cef-update.yml` runs `scripts/update-cef.sh` every day. When there is a newer stable CEF build, it builds it and opens a pull request with the new pins and a patch version; `[needs work]` in the title means the build or a check failed. CEF releases carry Chromium's security fixes, and they reach users only after the merge, the tag and the koon-os pin. The repository setting that lets GitHub Actions create pull requests must be on.
+
+Both workflows use the self-hosted runner, which needs `curl`, `python3`, `bzip2`, `strip`, CEF's runtime libraries and unprivileged user namespaces.
 
 ## Workspace layout
 
@@ -126,6 +138,7 @@ The apps call external tools. Install the ones for the features you use.
 | `koon-clip` | `wl-clipboard` |
 | `koon-wall` | `swww` or `swaybg` |
 | `koon-perf` | `power-profiles-daemon`, `supergfxctl` (GPU mode), `nvidia-smi` (NVIDIA telemetry) |
+| `koon-browser` | `curl` (update notice); `rpm-ostree` (staged updates); `koon-hub` (WebHID access, Widevine) |
 | `koon-hub` | `bootc` and/or `rpm-ostree`, `flatpak`, `pkexec`, `systemctl`, `journalctl`, `df`; `ujust` for the setup recipes; `nvidia-smi` and `akmods` for the driver check and rebuild; `udevadm` for WebHID access; `curl` for Widevine |
 
 ## Building
@@ -148,7 +161,7 @@ make dist                # dist/koon-apps-linux-x86_64.tar.gz and .sha256
 make dist-check          # verify the tarball against the koon-dist manifest
 ```
 
-`koon-browser` has its own targets, because it needs CEF (about 2 GB once unpacked, kept in `~/.cache/koon-cef`). `make browser-build`, `browser-test` and `browser-lint` download the CEF headers the `cef` crate is built against. `make browser-dist` also fetches the CEF runtime pinned in `apps/koon-browser/cef.env` (checked against its SHA-1 and SHA-256), and `make browser-dist-check` verifies the result. Avoid a bare `cargo build --workspace`: without `CEF_PATH`, the `cef` crate downloads CEF into `target/` on every clean build.
+`koon-browser` has its own targets, because it needs CEF (about 2 GB once unpacked, kept in `~/.cache/koon-cef`). `make browser-build`, `browser-test` and `browser-lint` download the CEF headers the `cef` crate is built against. `make browser-dist` also fetches the CEF runtime pinned in `apps/koon-browser/cef.env` (checked against its SHA-1 and SHA-256), `make browser-dist-check` verifies the result, and `make browser-smoke` loads `koon://newtab` from it without a display. Avoid a bare `cargo build --workspace`: without `CEF_PATH`, the `cef` crate downloads CEF into `target/` on every clean build.
 
 ## Installing
 

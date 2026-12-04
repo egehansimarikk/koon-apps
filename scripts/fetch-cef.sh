@@ -4,7 +4,8 @@
 #
 #   scripts/fetch-cef.sh          the runtime directory (downloads it once)
 #   scripts/fetch-cef.sh --pin    download, check the CDN's SHA-1, and write the
-#                                 archive's SHA-256 into cef.env (after a bump)
+#                                 archive's SHA-256 and API version into
+#                                 cef.env (after a bump)
 #
 # The cache is $KOON_CEF_CACHE, or ${XDG_CACHE_HOME:-~/.cache}/koon-cef. The
 # runtime goes to <cache>/runtime/<version>/: the files of the archive's
@@ -92,8 +93,12 @@ tar -xjf "$work/archive.tar.bz2" -C "$work" --no-same-owner
 src="$work/$name"
 
 got_api="$(sed -n 's/^#define CEF_API_VERSION_LAST CEF_API_VERSION_\([0-9]*\)$/\1/p' "$src/include/cef_api_versions.h")"
-[[ "$got_api" == "$api_version" ]] ||
+if $pin; then
+    [[ "$got_api" =~ ^[0-9]+$ ]] || fail "cannot read CEF_API_VERSION_LAST from the headers"
+    sed -i "s/^CEF_RUNTIME_API_VERSION=.*/CEF_RUNTIME_API_VERSION=$got_api/" "$env_file"
+elif [[ "$got_api" != "$api_version" ]]; then
     fail "the runtime's CEF_API_VERSION_LAST is '$got_api', cef.env says $api_version"
+fi
 
 staged="$work/runtime"
 mkdir -p "$staged"

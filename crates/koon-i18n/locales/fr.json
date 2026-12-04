@@ -46,6 +46,16 @@
       "open_hub": "Ouvrir Kōon Hub",
       "title": "Réglages Kōon"
     },
+    "update": {
+      "heading": "Mises à jour",
+      "setting": "Prévenir quand une mise à jour est en attente",
+      "note": "Demande une fois par jour à GitHub s’il existe un Kōon Browser plus récent. Aucun identifiant n’est envoyé. Les mises à jour arrivent avec celles du système.",
+      "none": "Aucune mise à jour en attente.",
+      "restart_title": "Redémarrez pour terminer la mise à jour",
+      "restart_body": "Une mise à jour du système est prête. Elle s’applique au redémarrage.",
+      "release_title": "Kōon Browser {version} est disponible",
+      "release_body": "Il arrive avec une mise à jour du système. Recherchez les mises à jour dans Kōon Hub."
+    },
     "webhid": {
       "body": "Un site a tenté d'ouvrir {device}, mais votre session n'y a pas accès. Après avoir accordé l'accès, reconnectez-vous sur le site.",
       "grant": "Accorder l'accès",

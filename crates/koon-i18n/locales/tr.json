@@ -46,6 +46,16 @@
       "open_hub": "Kōon Hub'ı Aç",
       "title": "Kōon Ayarları"
     },
+    "update": {
+      "heading": "Güncellemeler",
+      "setting": "Bekleyen bir güncelleme olduğunda haber ver",
+      "note": "Günde bir kez GitHub'a daha yeni bir Kōon Browser olup olmadığını sorar. Hiçbir kimlik bilgisi gönderilmez. Güncellemeler sistem güncellemeleriyle gelir.",
+      "none": "Bekleyen güncelleme yok.",
+      "restart_title": "Güncellemeyi tamamlamak için yeniden başlatın",
+      "restart_body": "Bir sistem güncellemesi hazır. Yeniden başlattığınızda uygulanır.",
+      "release_title": "Kōon Browser {version} çıktı",
+      "release_body": "Sistem güncellemesiyle gelir. Kōon Hub'da güncellemeleri denetleyin."
+    },
     "webhid": {
       "body": "Bir site {device} cihazını açmak istedi, ancak oturumunuzun bu cihaza erişimi yok. Erişim verdikten sonra sitede tekrar bağlanın.",
       "grant": "Erişim ver",

@@ -46,6 +46,16 @@
       "open_hub": "Open Kōon Hub",
       "title": "Kōon Settings"
     },
+    "update": {
+      "heading": "Updates",
+      "setting": "Say when an update is waiting",
+      "note": "Once a day this asks GitHub whether there is a newer Kōon Browser. No identifier is sent. Updates arrive with system updates.",
+      "none": "No update is waiting.",
+      "restart_title": "Restart to finish updating",
+      "restart_body": "A system update is ready. It applies when you restart.",
+      "release_title": "Kōon Browser {version} is available",
+      "release_body": "It arrives with a system update. Check for updates in Kōon Hub."
+    },
     "webhid": {
       "body": "A site tried to open {device}, but your session has no access to it. After granting access, connect again in the site.",
       "grant": "Grant access",

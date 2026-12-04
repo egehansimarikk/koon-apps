@@ -12,6 +12,7 @@
 #   make browser-test / browser-lint
 #   make browser-dist          dist/koon-browser-linux-x86_64.tar.gz (+ .sha256)
 #   make browser-dist-check    verify that tarball (manifest, checksum, ldd, --version)
+#   make browser-smoke         load koon://newtab from that tarball, headless
 
 BINS := koon-hub koon-perf koon-audio koon-capture koon-clip koon-wall
 
@@ -37,7 +38,7 @@ DESKTOP_FILES   := $(sort $(wildcard assets/desktop/*.desktop))
 AUTOSTART_FILES := $(sort $(wildcard assets/autostart/*.desktop))
 
 .PHONY: all build test lint fmt dist dist-check install uninstall clean
-.PHONY: browser-build browser-test browser-lint browser-dist browser-dist-check
+.PHONY: browser-build browser-test browser-lint browser-dist browser-dist-check browser-smoke
 
 all: build
 
@@ -110,6 +111,10 @@ browser-dist-check:
 	@$(CARGO) run --quiet --locked -p koon-dist -- --browser > $(DIST_DIR)/.browser-expected
 	scripts/check-browser-dist.sh $(BROWSER_TARBALL) $(DIST_DIR)/.browser-expected
 	@rm -f $(DIST_DIR)/.browser-expected
+
+browser-smoke:
+	@test -f $(BROWSER_TARBALL) || { echo "missing $(BROWSER_TARBALL); run make browser-dist" >&2; exit 1; }
+	scripts/smoke-browser.sh $(BROWSER_TARBALL)
 
 clean:
 	rm -rf $(DIST_DIR)

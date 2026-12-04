@@ -7,11 +7,13 @@ use std::path::Path;
 pub struct Options {
     /// `false` adds `--disable-gpu` at the next start.
     pub hardware_acceleration: bool,
+    /// Look for updates and say when one is waiting.
+    pub update_check: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { hardware_acceleration: true }
+        Self { hardware_acceleration: true, update_check: true }
     }
 }
 
@@ -23,7 +25,8 @@ impl Options {
 
     fn parse(json: &str) -> Self {
         let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-        Self { hardware_acceleration: value["hardware_acceleration"].as_bool().unwrap_or(true) }
+        let flag = |key: &str| value[key].as_bool().unwrap_or(true);
+        Self { hardware_acceleration: flag("hardware_acceleration"), update_check: flag("update_check") }
     }
 
     /// Writes the options atomically.
@@ -31,7 +34,10 @@ impl Options {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let json = serde_json::json!({ "hardware_acceleration": self.hardware_acceleration });
+        let json = serde_json::json!({
+            "hardware_acceleration": self.hardware_acceleration,
+            "update_check": self.update_check,
+        });
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::write(&tmp, format!("{json:#}\n"))?;
         std::fs::rename(&tmp, path).inspect_err(|_| {
@@ -49,10 +55,10 @@ mod tests {
         assert!(Options::parse("junk").hardware_acceleration);
         assert!(Options::parse("{}").hardware_acceleration);
         let path = std::env::temp_dir().join(format!("koon-browser-options-{}.json", std::process::id()));
-        Options { hardware_acceleration: false }.save(&path).unwrap();
+        Options { hardware_acceleration: false, update_check: false }.save(&path).unwrap();
         let loaded = Options::load(&path);
         std::fs::remove_file(&path).unwrap();
-        assert!(!loaded.hardware_acceleration);
+        assert!(!loaded.hardware_acceleration && !loaded.update_check);
         assert!(Options::load(&path).hardware_acceleration);
     }
 }

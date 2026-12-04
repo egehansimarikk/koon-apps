@@ -46,6 +46,16 @@
       "open_hub": "Abrir Kōon Hub",
       "title": "Ajustes de Kōon"
     },
+    "update": {
+      "heading": "Actualizaciones",
+      "setting": "Avisar cuando haya una actualización pendiente",
+      "note": "Una vez al día pregunta a GitHub si hay un Kōon Browser más reciente. No se envía ningún identificador. Las actualizaciones llegan con las del sistema.",
+      "none": "No hay actualizaciones pendientes.",
+      "restart_title": "Reinicia para terminar de actualizar",
+      "restart_body": "Hay una actualización del sistema lista. Se aplica al reiniciar.",
+      "release_title": "Kōon Browser {version} está disponible",
+      "release_body": "Llega con una actualización del sistema. Busca actualizaciones en Kōon Hub."
+    },
     "webhid": {
       "body": "Un sitio intentó abrir {device}, pero tu sesión no tiene acceso. Tras conceder el acceso, vuelve a conectar en el sitio.",
       "grant": "Conceder acceso",

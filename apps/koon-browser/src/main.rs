@@ -15,6 +15,7 @@ mod pages;
 mod paths;
 mod tabs;
 mod theme;
+mod updates;
 mod webhid;
 mod widevine;
 

@@ -1,0 +1,85 @@
+name: Browser release
+
+# Tags browser-v* only: they do not match the suite's v*. No pull_request
+# trigger, because the runner is self-hosted and shared.
+on:
+  push:
+    tags: ['browser-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Runs on the persistent self-hosted VDS runner. It needs Rust (with rustfmt
+# and clippy), curl, python3, bzip2, binutils (strip), CEF's runtime libraries
+# (browser-dist-check lists any that are missing) and unprivileged user
+# namespaces (the smoke test runs the browser with its sandbox). CEF stays in
+# ~/.cache/koon-cef between runs, so no cache action; do not add actions that
+# manage ~/.cargo/bin.
+jobs:
+  build:
+    name: Test, build & publish
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add cargo to PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Check the tag against the crate version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/koon-browser/Cargo.toml)"
+          [[ "$GITHUB_REF_NAME" == "browser-v$version" ]] || {
+              echo "tag $GITHUB_REF_NAME, but koon-browser is $version" >&2
+              exit 1
+          }
+          test -f ".github/release-notes/$GITHUB_REF_NAME.md"
+
+      - name: Format and Clippy
+        run: make browser-lint
+
+      - name: Test
+        run: |
+          make browser-test
+          cargo test --locked -p koon-i18n -p koon-dist
+
+      - name: Build and package
+        run: make browser-dist
+
+      - name: Verify the archive
+        run: make browser-dist-check
+
+      - name: Smoke test
+        run: make browser-smoke
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koon-browser-linux-x86_64
+          path: |
+            dist/koon-browser-linux-x86_64.tar.gz
+            dist/koon-browser-linux-x86_64.tar.gz.sha256
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/browser-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/koon-browser-linux-x86_64.tar.gz
+            dist/koon-browser-linux-x86_64.tar.gz.sha256
+          name: Kōon Browser ${{ github.ref_name }}
+          body_path: .github/release-notes/${{ github.ref_name }}.md
+          # "Latest" stays with the koon-apps suite.
+          make_latest: false
+          prerelease: ${{ contains(github.ref_name, '-rc') }}

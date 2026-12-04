@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(names(&s)[3..], ["ozone-platform", "disable-gpu"]);
         assert_eq!(names(&browser_switches(&paths, on, Some("mir"), vec![])).len(), 3);
 
-        let off = Options { hardware_acceleration: false };
+        let off = Options { hardware_acceleration: false, ..Options::default() };
         assert_eq!(names(&browser_switches(&paths, off, None, vec![]))[3..], ["disable-gpu"]);
     }
 }
