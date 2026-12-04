@@ -24,6 +24,8 @@ use crate::bootc::{self, Engine, SystemImage};
 use crate::i18n::Lang;
 use crate::parsers::{JustRecipe, OstreeStatus};
 use crate::recipes::{self, RECIPES, SecureBootOutcome};
+use crate::widevine;
+use koon_sys::widevine::{CdmVersion, cdm_root};
 
 const SPINNER_INTERVAL: Duration = Duration::from_millis(90);
 
@@ -55,6 +57,7 @@ pub enum Confirm {
     Rollback,
     ResetLayers,
     Recipe(usize),
+    InstallWidevine,
 }
 
 fn is_secure_boot(kind: &JobKind) -> bool {
@@ -155,6 +158,10 @@ pub enum Message {
     ClearLog(LogTarget),
     ToggleComponent(Component, bool),
     ComponentToggled(Component, Result<String, String>),
+    WidevineLoaded(Option<CdmVersion>),
+    RemoveWidevine,
+    /// The installed version after an install (`Some`) or removal (`None`).
+    WidevineDone(Result<Option<CdmVersion>, String>),
     Reboot,
     RebootRequested(Result<(), String>),
     DismissNotice,
@@ -200,6 +207,12 @@ pub struct App {
     gaming_busy: Option<Component>,
     gaming_log: LogBuffer,
     gaming_log_open: bool,
+
+    // Widevine for Kōon Browser
+    /// `None` while checking; then the installed version, if any.
+    widevine: Option<Option<CdmVersion>>,
+    widevine_busy: bool,
+    widevine_error: Option<String>,
 }
 
 impl App {
@@ -247,6 +260,9 @@ impl App {
             gaming_busy: None,
             gaming_log: LogBuffer::default(),
             gaming_log_open: false,
+            widevine: None,
+            widevine_busy: false,
+            widevine_error: None,
         };
 
         let boot = Task::batch([
@@ -257,6 +273,7 @@ impl App {
             Task::perform(backend::check_updates(tools), |c| Message::UpdatesChecked(Box::new(c))),
             Task::perform(backend::koon_recipes(), Message::RecipesLoaded),
             Task::perform(backend::gaming_status(tools), Message::GamingLoaded),
+            Task::perform(widevine::installed_version(cdm_root()), Message::WidevineLoaded),
         ]);
         (app, boot)
     }
@@ -272,7 +289,7 @@ impl App {
                 Subscription::run_with((job.id, job.spec.clone()), backend::job_stream).map(Message::Job),
             );
         }
-        if self.job.is_some() || self.checking || self.gaming_busy.is_some() {
+        if self.job.is_some() || self.checking || self.gaming_busy.is_some() || self.widevine_busy {
             subs.push(iced::time::every(SPINNER_INTERVAL).map(|_| Message::Spin));
         }
         subs.push(koon_ui::accent_subscription().map(Message::Accent));
@@ -473,6 +490,14 @@ impl App {
                 Some(Confirm::Rollback) => self.start(JobKind::Rollback),
                 Some(Confirm::ResetLayers) => self.start(JobKind::ResetLayers),
                 Some(Confirm::Recipe(i)) => self.start(JobKind::Recipe(i)),
+                Some(Confirm::InstallWidevine) => {
+                    if self.widevine_busy {
+                        return Task::none();
+                    }
+                    self.widevine_busy = true;
+                    self.widevine_error = None;
+                    Task::perform(widevine::install(cdm_root()), |r| Message::WidevineDone(r.map(Some)))
+                }
                 None => Task::none(),
             },
             Message::Start(kind) => {
@@ -532,6 +557,49 @@ impl App {
                     }
                 }
                 Task::perform(backend::gaming_status(self.tools), Message::GamingLoaded)
+            }
+            Message::WidevineLoaded(version) => {
+                self.widevine = Some(version);
+                Task::none()
+            }
+            Message::RemoveWidevine => {
+                if self.widevine_busy {
+                    return Task::none();
+                }
+                self.widevine_busy = true;
+                self.widevine_error = None;
+                Task::perform(widevine::remove(cdm_root()), |r| Message::WidevineDone(r.map(|()| None)))
+            }
+            Message::WidevineDone(result) => {
+                self.widevine_busy = false;
+                match result {
+                    Ok(version) => {
+                        let text = match &version {
+                            Some(v) => format!(
+                                "{} {v}. {}",
+                                self.lang.pick("Widevine installed:", "Widevine kuruldu:"),
+                                self.lang.pick(
+                                    "Restart Kōon Browser to use it.",
+                                    "Kullanmak için Kōon Tarayıcı'yı yeniden başlatın."
+                                )
+                            ),
+                            None => self
+                                .lang
+                                .pick(
+                                    "Widevine removed. Kōon Browser stops using it after a restart.",
+                                    "Widevine kaldırıldı. Kōon Tarayıcı yeniden başlatıldıktan sonra kullanmaz.",
+                                )
+                                .to_owned(),
+                        };
+                        self.notice = Some((BadgeKind::Ok, text));
+                        self.widevine = Some(version);
+                    }
+                    Err(err) => {
+                        tracing::warn!("Widevine: {err}");
+                        self.widevine_error = Some(err);
+                    }
+                }
+                Task::none()
             }
             Message::Reboot => Task::perform(backend::reboot(), Message::RebootRequested),
             Message::RebootRequested(result) => {
@@ -692,7 +760,7 @@ impl App {
         }
         page = match self.tab {
             Tab::Maintenance => self.maintenance_tab(page),
-            Tab::Apps => page.push(self.apps_card()).push(self.gaming_card()),
+            Tab::Apps => page.push(self.apps_card()).push(self.widevine_card()).push(self.gaming_card()),
         };
 
         let base = scrollable(container(page).padding(spacing::XL).width(Length::Fill))
@@ -724,6 +792,22 @@ impl App {
                 RECIPES[i].title.get(lang),
                 RECIPES[i].confirm.map_or("", |c| c.get(lang)),
                 lang.pick("Continue", "Devam Et"),
+            ),
+            Confirm::InstallWidevine => (
+                lang.pick("Install Widevine?", "Widevine kurulsun mu?"),
+                lang.pick(
+                    "Widevine is a closed-source module made by Google. Kōon Hub downloads it from Google \
+                     (about 22 MB), checks it against the SHA-512 that Mozilla publishes for Firefox, and \
+                     installs it in your home folder only.\n\n\
+                     Restart Kōon Browser afterwards. Sites that need H.264 or AAC video still do not play, \
+                     and some services limit quality on Linux.",
+                    "Widevine, Google'ın kaynak kodu kapalı bir modülüdür. Kōon Hub onu Google'dan indirir \
+                     (yaklaşık 22 MB), Mozilla'nın Firefox için yayımladığı SHA-512 ile doğrular ve yalnızca \
+                     ev klasörünüze kurar.\n\n\
+                     Ardından Kōon Tarayıcı'yı yeniden başlatın. H.264 ya da AAC gerektiren siteler yine \
+                     oynatılmaz; bazı servisler Linux'ta kaliteyi sınırlar.",
+                ),
+                lang.pick("Download and Install", "İndir ve Kur"),
             ),
         };
         confirm_card(
@@ -823,6 +907,65 @@ impl App {
         content = content.push(actions).push(self.updates_log_view());
 
         glass_card_with("App Updates", Some(badge), content)
+    }
+
+    fn widevine_card(&self) -> Element<'_, Message> {
+        let lang = self.lang;
+        let (badge, detail) = match &self.widevine {
+            None => (status_badge(BadgeKind::Idle, "…"), String::new()),
+            Some(Some(v)) => (
+                status_badge(BadgeKind::Ok, lang.pick("Installed", "Kurulu")),
+                format!("{} {v}", lang.pick("Version", "Sürüm")),
+            ),
+            Some(None) => (
+                status_badge(BadgeKind::Idle, lang.pick("Not installed", "Kurulu değil")),
+                lang.pick("Not included with Kōon OS", "Kōon OS ile gelmez").to_owned(),
+            ),
+        };
+        let idle = !self.widevine_busy;
+        let button: Element<'_, Message> = match &self.widevine {
+            _ if self.widevine_busy => {
+                ghost_button(lang.pick("Working", "Çalışıyor"), None, Some(self.spin)).into()
+            }
+            Some(Some(_)) => {
+                ghost_button(lang.pick("Remove", "Kaldır"), idle.then_some(Message::RemoveWidevine), None)
+                    .into()
+            }
+            _ => accent_button(
+                lang.pick("Install Widevine", "Widevine'ı Kur"),
+                (idle && self.tools.curl && self.job.is_none())
+                    .then_some(Message::Ask(Confirm::InstallWidevine)),
+            )
+            .into(),
+        };
+        let item = container(
+            row![column![body("Widevine"), caption(detail)].spacing(2), space::horizontal(), button]
+                .spacing(spacing::MD)
+                .align_y(Alignment::Center),
+        )
+        .padding([10, 14])
+        .style(theme::panel);
+
+        let mut content = column![
+            caption(lang.pick(
+                "Kōon Browser plays most web video by itself. Streaming services that protect their \
+                 content with DRM need Google's Widevine module.",
+                "Kōon Tarayıcı çoğu web videosunu kendisi oynatır. İçeriğini DRM ile koruyan yayın \
+                 servisleri Google'ın Widevine modülünü gerektirir.",
+            )),
+            item
+        ]
+        .spacing(spacing::SM);
+        if !self.tools.curl {
+            content = content.push(
+                caption(lang.pick("`curl` is not installed", "`curl` kurulu değil")).color(theme::DANGER),
+            );
+        }
+        if let Some(err) = &self.widevine_error {
+            content = content
+                .push(caption(format!("{} {err}", lang.pick("Failed:", "Başarısız:"))).color(theme::DANGER));
+        }
+        glass_card_with(lang.pick("Media & DRM Support", "Medya ve DRM Desteği"), Some(badge), content)
     }
 
     fn gaming_card(&self) -> Element<'_, Message> {
@@ -1064,6 +1207,36 @@ mod tests {
         snapshot(app.view(), size, &app.theme(), "hub-gaming-builtin");
         let _ = app.update(Message::Start(JobKind::Install(Component::MangoHud)));
         assert_eq!(running(&app), None);
+    }
+
+    #[test]
+    fn widevine_card_asks_then_reports() {
+        let size = Size::new(960.0, 1500.0);
+        let mut app = app();
+        app.tab = Tab::Apps;
+        app.tools.curl = true;
+        let _ = app.update(Message::WidevineLoaded(None));
+        assert_shows(app.view(), size, "Media & DRM Support");
+        assert_shows(app.view(), size, "Not installed");
+        snapshot(app.view(), size, &app.theme(), "hub-widevine");
+
+        for message in click(app.view(), size, "Install Widevine") {
+            let _ = app.update(message);
+        }
+        assert_eq!(app.confirm, Some(Confirm::InstallWidevine));
+        assert_shows(app.view(), size, "Download and Install");
+
+        app.confirm = None;
+        app.widevine_busy = true;
+        let version = CdmVersion::parse("4.10.3112.0");
+        let _ = app.update(Message::WidevineDone(Ok(version.clone())));
+        assert!(!app.widevine_busy);
+        assert_eq!(app.widevine, Some(version));
+        assert_shows(app.view(), size, "Version 4.10.3112.0");
+        assert_shows(app.view(), size, "Remove");
+
+        let _ = app.update(Message::WidevineDone(Err("the download does not match its SHA-512".into())));
+        assert_shows(app.view(), size, "Failed: the download does not match its SHA-512");
     }
 
     #[test]

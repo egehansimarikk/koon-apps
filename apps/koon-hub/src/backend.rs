@@ -37,6 +37,7 @@ pub struct Tools {
     pub akmods: bool,
     pub gamemoderun: bool,
     pub mangohud: bool,
+    pub curl: bool,
 }
 
 impl Tools {
@@ -51,6 +52,7 @@ impl Tools {
             akmods: which("akmods").is_some(),
             gamemoderun: which("gamemoderun").is_some(),
             mangohud: which("mangohud").is_some(),
+            curl: which("curl").is_some(),
         }
     }
 

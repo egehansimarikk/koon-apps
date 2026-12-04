@@ -1,0 +1,41 @@
+/* Kōon palette, from koon-shell's crates/koon-core/src/theme.rs. */
+:root {
+  color-scheme: dark;
+  --base: #0b0e17;
+  --glass: #0f1422;
+  --surface: #141a2b;
+  --hover: #1e2639;
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--base);
+  color: var(--text);
+  font: 15px/1.5 system-ui, sans-serif;
+  display: grid;
+  place-items: center;
+}
+
+main {
+  text-align: center;
+}
+
+h1 {
+  margin: 0;
+  font-size: 56px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--accent);
+}
+
+p {
+  color: var(--muted);
+}

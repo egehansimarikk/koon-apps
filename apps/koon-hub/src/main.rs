@@ -5,6 +5,8 @@
 //! * `koon-hub --alert …` shows the dialog for one failure.
 //! * `koon-hub --watch-errors` watches critical services, free disk space and
 //!   the NVIDIA driver, and raises alerts.
+//! * `koon-hub --webhid-access VVVV:PPPP` asks to give the session access to a
+//!   WebHID device; `--webhid-apply` is its privileged half.
 
 mod alert;
 mod app;
@@ -18,6 +20,8 @@ mod recipes;
 #[cfg(test)]
 mod test_support;
 mod watch;
+mod webhid;
+mod widevine;
 
 use std::process::ExitCode;
 
@@ -64,6 +68,8 @@ fn main() -> ExitCode {
                 ExitCode::from(EXIT_USAGE)
             }
         },
+        Mode::WebhidAccess(id) => report(run_webhid_access(id)),
+        Mode::WebhidApply(id) => report(webhid::apply(id)),
         Mode::Watch => report(
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -103,6 +109,20 @@ fn run_gui() -> iced::Result {
         .style(|_, theme| koon_ui::app_style(theme))
         .subscription(App::subscription)
         .window(window_settings(iced::Size::new(960.0, 900.0), iced::Size::new(720.0, 560.0)))
+        .antialiasing(true)
+        .run()
+}
+
+fn run_webhid_access(id: koon_sys::hidraw::DeviceId) -> iced::Result {
+    use webhid::App as Access;
+
+    let lang = Lang::detect();
+    iced::application(move || Access::new(id, lang), Access::update, Access::view)
+        .title(Access::window_title)
+        .theme(Access::theme)
+        .style(|_, theme| koon_ui::app_style(theme))
+        .subscription(Access::subscription)
+        .window(window_settings(iced::Size::new(560.0, 420.0), iced::Size::new(460.0, 360.0)))
         .antialiasing(true)
         .run()
 }

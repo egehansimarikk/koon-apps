@@ -6,7 +6,7 @@ Native desktop utilities for **Kōon OS**, written in Rust with [Iced](https://i
 
 | App | Purpose | D-Bus name | CLI flags | Suggested hotkey |
 | --- | --- | --- | --- | --- |
-| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, gaming stack, error alerts | `org.koon.Hub` | `--alert`, `--watch-errors`, `--dry-run` | |
+| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, gaming stack, Widevine for Kōon Browser, error alerts | `org.koon.Hub` | `--alert`, `--watch-errors`, `--dry-run`, `--webhid-access VVVV:PPPP` | |
 | `koon-perf` | Power profiles, GPU mode, live system telemetry | `org.koon.Perf` | none | |
 | `koon-audio` | Output devices, per-app volume, system-wide 10-band parametric EQ | `org.koon.Audio` | none | |
 | `koon-capture` | Screenshots and instant replay | `org.koon.Capture` | `--fullscreen`, `--region`, `--window`, `--no-clipboard`, `--save-replay`, `--replay-start [SECS]`, `--replay-stop`, `--daemon [SECS]` | `PrintScreen` → `koon-capture --region` |
@@ -33,7 +33,7 @@ Once a minute the watcher also checks two things no failed unit reports:
 - **Disk space** on the system disk (`/sysroot` on ostree and bootc systems, whose `/` is a read-only image that always looks full; `/` elsewhere) and `/var/home`. It warns below 5 GB, or below 10 % while under 20 GB, and is critical below 2 GB. It alerts again after 6 hours, on turning critical, or after another 512 MB is lost. The dialog offers **Clean Caches** (unused Flatpak runtimes, and journals beyond 200 MB) and **Open System & Maintenance**.
 - **NVIDIA driver.** With an NVIDIA GPU and the proprietary driver installed, it reports a module that is not loaded, a failing `nvidia-smi` (run once per session, never on a suspended GPU) or a failed `akmods` unit. A Secure Boot signature rejection offers **Enroll Secure Boot Key** (`ujust koon-secureboot`); anything else offers **Rebuild GPU Driver** (`akmods --force`) and **Rollback OS**. A GPU switched off with `supergfxctl` or bound to `vfio-pci` is ignored.
 
-**Apps & Gaming** does not offer to `rpm-ostree install` GameMode or MangoHud on bootc systems, or when their launchers are already on `PATH`.
+**Apps & Gaming** does not offer to `rpm-ostree install` GameMode or MangoHud on bootc systems, or when their launchers are already on `PATH`. Its **Media & DRM Support** card installs Google's Widevine module for Kōon Browser on request. The module is downloaded from Google with `curl`, checked against the SHA-512 in the list [Mozilla publishes for Firefox](https://github.com/mozilla-firefox/firefox/blob/main/toolkit/content/gmp-sources/widevinecdm.json), and installed in `~/.local/share/koon-browser/WidevineCdm/`, without root. The card also removes it.
 
 To try a dialog without changing anything:
 
@@ -70,6 +70,26 @@ Three entries are installed to `/etc/xdg/autostart` by a system-wide install:
 | `~/.local/share/koon-clip/` | Clipboard history and quick notes |
 | `~/.config/koon/theme.json` | Wallpaper and accent palette |
 
+## Kōon Browser
+
+`apps/koon-browser` is a web browser built on Chromium through [CEF](https://bitbucket.org/chromiumembedded/cef) and the [`cef`](https://crates.io/crates/cef) crate. It has Chromium's own tabs, address bar, downloads, bookmarks and permission prompts, including the WebHID device chooser that keyboard and mouse configurators (VIA, QMK, Wooting and others) need. It opens on a dark Kōon new tab page (`koon://newtab`).
+
+It is released on its own, not in the suite's tarball: tags `browser-v*` publish `koon-browser-linux-x86_64.tar.gz`, a tree to copy to `/` (`usr/bin/koon-browser`, the program and CEF in `usr/lib/koon-browser/`, the desktop entry `org.koon.Browser`, its icon and licenses).
+
+| Path | Contents |
+| --- | --- |
+| `~/.local/share/koon-browser/` | Profile: bookmarks, history, cookies, saved passwords, site permissions, and `WidevineCdm/` once installed |
+| `~/.cache/koon-browser/` | HTTP cache and `chromium.log` |
+| `~/.config/koon/browser-flags.conf` | Extra Chromium switches, whitespace-separated (`#` comments), for example `--disable-gpu` |
+
+`koon-browser [--new-window] [URL|FILE]...` opens tabs; a second start hands them to the running browser. It picks Wayland or X11 by itself; `KOON_BROWSER_OZONE=x11` or `wayland` forces one. Policies shipped in `usr/lib/koon-browser/policies/` set the new tab page and turn off Google sign-in, sync and usage reports.
+
+**WebHID devices.** Opening a device needs read and write access to its `/dev/hidraw*` node. Kōon OS grants that for common keyboards and mice. When a site is refused any other connected device, the browser shows a notification with **Grant access**. That button runs `koon-hub --webhid-access VVVV:PPPP`, which asks for confirmation and a password, then adds one line for the device to `/etc/udev/rules.d/70-koon-webhid-user.rules`. Delete the line and run `udevadm control --reload` to take access back. Sites keep their permission across restarts only for devices that report a serial number.
+
+**DRM video.** Kōon OS does not include Widevine. Install it from Kōon Hub (**Apps & Gaming**, **Media & DRM Support**), then restart the browser. Protected VP9 video plays; services that send only H.264 do not.
+
+Limits of the stock CEF builds it uses: no H.264 or AAC (YouTube plays VP9/AV1 and Opus; Twitch does not play), no Google Safe Browsing warnings, and window titles end in "Chromium".
+
 ## Workspace layout
 
 | Crate | Role |
@@ -78,7 +98,7 @@ Three entries are installed to `/etc/xdg/autostart` by a system-wide install:
 | `crates/koon-ipc` | D-Bus services, client proxies and shared types (`org.koon.*`) |
 | `crates/koon-sys` | Process execution, XDG paths, atomic writes, `pkexec` elevation (no GUI dependency) |
 | `crates/koon-dist` | Release manifest: binaries, desktop entries and tarball layout, checked by tests |
-| `apps/koon-*` | The six applications |
+| `apps/koon-*` | The six applications, and `koon-browser` |
 
 ## Runtime dependencies
 
@@ -93,7 +113,7 @@ The apps call external tools. Install the ones for the features you use.
 | `koon-clip` | `wl-clipboard` |
 | `koon-wall` | `swww` or `swaybg` |
 | `koon-perf` | `power-profiles-daemon`, `supergfxctl` (GPU mode), `nvidia-smi` (NVIDIA telemetry) |
-| `koon-hub` | `bootc` and/or `rpm-ostree`, `flatpak`, `pkexec`, `systemctl`, `journalctl`, `df`; `ujust` for the setup recipes; `nvidia-smi` and `akmods` for the driver check and rebuild |
+| `koon-hub` | `bootc` and/or `rpm-ostree`, `flatpak`, `pkexec`, `systemctl`, `journalctl`, `df`; `ujust` for the setup recipes; `nvidia-smi` and `akmods` for the driver check and rebuild; `udevadm` for WebHID access; `curl` for Widevine |
 
 ## Building
 
@@ -108,12 +128,14 @@ Requirements:
   ```
 
 ```sh
-cargo test --workspace   # run the tests
+make test                # run the tests (all crates but koon-browser)
 make lint                # rustfmt check and clippy
 make build               # release binaries in target/release
 make dist                # dist/koon-apps-linux-x86_64.tar.gz and .sha256
 make dist-check          # verify the tarball against the koon-dist manifest
 ```
+
+`koon-browser` has its own targets, because it needs CEF (about 2 GB once unpacked, kept in `~/.cache/koon-cef`). `make browser-build`, `browser-test` and `browser-lint` download the CEF headers the `cef` crate is built against. `make browser-dist` also fetches the CEF runtime pinned in `apps/koon-browser/cef.env` (checked against its SHA-1 and SHA-256), and `make browser-dist-check` verifies the result. Avoid a bare `cargo build --workspace`: without `CEF_PATH`, the `cef` crate downloads CEF into `target/` on every clean build.
 
 ## Installing
 
