@@ -1,22 +1,40 @@
 //! `org.koon.Hub`: pending system update counts, served by `koon-hub`.
 
+use tokio::sync::mpsc::UnboundedSender;
 use zbus::object_server::SignalEmitter;
-use zbus::{interface, proxy};
+use zbus::{fdo, interface, proxy};
 
-use crate::types::SystemStatus;
+use crate::types::{HubRequest, SystemStatus};
 
 pub const HUB_BUS_NAME: &str = "org.koon.Hub";
 pub const HUB_OBJECT_PATH: &str = "/org/koon/Hub";
+/// Owned by `koon-hub --watch-errors` so only one watcher runs per user.
+pub const HUB_WATCH_BUS_NAME: &str = "org.koon.Hub.Watch";
 
 /// Server-side object exported by `koon-hub`.
 #[derive(Debug, Default)]
 pub struct HubService {
     pub(crate) status: SystemStatus,
     pub(crate) busy: bool,
+    pub(crate) requests: Option<UnboundedSender<HubRequest>>,
+}
+
+impl HubService {
+    /// A service that forwards control requests to `requests`.
+    pub fn new(requests: Option<UnboundedSender<HubRequest>>) -> Self {
+        Self { requests, ..Self::default() }
+    }
 }
 
 #[interface(name = "org.koon.Hub")]
 impl HubService {
+    /// Switches the hub window to System & Maintenance.
+    async fn show_maintenance(&self) -> fdo::Result<()> {
+        let tx = self.requests.as_ref().ok_or_else(|| fdo::Error::NotSupported("read-only".into()))?;
+        tx.send(HubRequest::ShowMaintenance)
+            .map_err(|_| fdo::Error::Failed("koon-hub is shutting down".into()))
+    }
+
     /// Total pending updates (OS + Flatpak), handy for a panel badge.
     #[zbus(property)]
     async fn pending_updates(&self) -> u32 {
@@ -41,6 +59,8 @@ impl HubService {
 /// Client proxy, e.g. for `koon-panel`.
 #[proxy(interface = "org.koon.Hub", default_service = "org.koon.Hub", default_path = "/org/koon/Hub")]
 pub trait Hub {
+    fn show_maintenance(&self) -> zbus::Result<()>;
+
     #[zbus(property)]
     fn pending_updates(&self) -> zbus::Result<u32>;
 

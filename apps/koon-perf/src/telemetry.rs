@@ -1,9 +1,10 @@
 //! Live telemetry sampling (CPU, RAM, NVIDIA GPU) off the UI thread.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use koon_sys::pci::{PCI_DEVICES, all_suspended, nvidia_display_devices};
 use sysinfo::System;
 
 use crate::backend;
@@ -88,7 +89,11 @@ impl std::fmt::Debug for Sampler {
 
 impl Sampler {
     pub fn new(nvidia_smi: bool) -> Self {
-        Self { system: Arc::new(Mutex::new(None)), nvidia_smi, nvidia_pci: nvidia_pci_devices().into() }
+        Self {
+            system: Arc::new(Mutex::new(None)),
+            nvidia_smi,
+            nvidia_pci: nvidia_display_devices(Path::new(PCI_DEVICES)).into(),
+        }
     }
 
     /// Takes one sample. sysinfo work runs on the blocking pool and
@@ -107,7 +112,7 @@ impl Sampler {
         if !self.nvidia_smi {
             return GpuTelemetry::NotPresent;
         }
-        if dgpu_suspended(&self.nvidia_pci) {
+        if all_suspended(&self.nvidia_pci) {
             return GpuTelemetry::Sleeping;
         }
         match backend::query_nvidia().await {
@@ -154,29 +159,6 @@ fn sample_host(system: &Mutex<Option<System>>) -> Snapshot {
         swap_total: sys.total_swap(),
         gpu: GpuTelemetry::NotPresent,
     }
-}
-
-/// PCI device directories of NVIDIA display controllers.
-fn nvidia_pci_devices() -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else { return Vec::new() };
-    entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|dev| {
-            let read = |f: &str| std::fs::read_to_string(dev.join(f)).unwrap_or_default();
-            read("vendor").trim() == "0x10de" && read("class").trim().starts_with("0x03")
-        })
-        .collect()
-}
-
-/// `true` if every NVIDIA display device reports `runtime_status = suspended`.
-fn dgpu_suspended(devices: &[PathBuf]) -> bool {
-    !devices.is_empty()
-        && devices.iter().all(|dev| {
-            std::fs::read_to_string(dev.join("power/runtime_status"))
-                .map(|s| s.trim() == "suspended")
-                .unwrap_or(false)
-        })
 }
 
 #[cfg(test)]

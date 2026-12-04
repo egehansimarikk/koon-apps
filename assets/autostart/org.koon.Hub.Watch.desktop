@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Kōon Hub Error Watcher
+Name[tr]=Kōon Hub Hata İzleyici
+Comment=Shows an alert when a critical system service or update fails
+Comment[tr]=Kritik bir sistem hizmeti veya güncelleme başarısız olduğunda uyarı gösterir
+Exec=koon-hub --watch-errors
+TryExec=koon-hub
+Icon=dialog-warning
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=2

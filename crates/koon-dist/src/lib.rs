@@ -29,8 +29,11 @@ pub const APPS: [App; 6] = [
 ];
 
 /// Login-time background services: (desktop file stem, command line).
-pub const AUTOSTART: [(&str, &str); 2] =
-    [("org.koon.Clip.Daemon", "koon-clip --daemon"), ("org.koon.Wall.Restore", "koon-wall --restore")];
+pub const AUTOSTART: [(&str, &str); 3] = [
+    ("org.koon.Clip.Daemon", "koon-clip --daemon"),
+    ("org.koon.Hub.Watch", "koon-hub --watch-errors"),
+    ("org.koon.Wall.Restore", "koon-wall --restore"),
+];
 
 /// Top-level directory (and file stem) of the release archive.
 pub const DIST_NAME: &str = "koon-apps-linux-x86_64";
@@ -240,5 +243,12 @@ mod tests {
         assert!(workflow.contains("make dist"));
         assert!(workflow.contains("dist-check"));
         assert!(workflow.contains(&format!("{DIST_NAME}.tar.gz")));
+        assert!(workflow.contains("body_path: .github/release-notes/${{ github.ref_name }}.md"));
+    }
+
+    #[test]
+    fn release_notes_exist_for_this_version() {
+        let notes = read(concat!(".github/release-notes/v", env!("CARGO_PKG_VERSION"), ".md"));
+        assert!(!notes.trim().is_empty());
     }
 }

@@ -7,11 +7,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use futures::{Stream, StreamExt};
 pub use koon_sys::{CmdEvent, CommandSpec, Output, elevate, run_ok, stream_command};
-use koon_sys::{SysError, config_dir, remove_file, run, which, write_file};
+use koon_sys::{SysError, config_dir, remove_file, run, spawn_detached, which, write_file};
 use koon_ui::LogStream;
 use tracing::debug;
 
+use crate::bootc::{self, SystemImage};
 use crate::parsers::{
     self, JustRecipe, OstreeStatus, parse_flatpak_updates, parse_rpm_installed, parse_rpm_ostree_status,
     parse_rpm_ostree_status_json, parse_upgrade_check,
@@ -26,23 +28,60 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(180);
 /// Which optional tools exist on this system (probed once at startup).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tools {
+    pub bootc: bool,
     pub rpm_ostree: bool,
     pub flatpak: bool,
     pub ujust: bool,
     pub rpm: bool,
     pub systemctl: bool,
+    pub akmods: bool,
+    pub gamemoderun: bool,
+    pub mangohud: bool,
 }
 
 impl Tools {
     pub fn detect() -> Self {
         Self {
+            bootc: which("bootc").is_some(),
             rpm_ostree: which("rpm-ostree").is_some(),
             flatpak: which("flatpak").is_some(),
             ujust: which("ujust").is_some(),
             rpm: which("rpm").is_some(),
             systemctl: which("systemctl").is_some(),
+            akmods: which("akmods").is_some(),
+            gamemoderun: which("gamemoderun").is_some(),
+            mangohud: which("mangohud").is_some(),
         }
     }
+
+    /// `true` if the component's launcher is already on `PATH`.
+    fn has_binary(self, c: Component) -> bool {
+        match c {
+            Component::GameMode => self.gamemoderun,
+            Component::MangoHud => self.mangohud,
+            Component::Steam => false,
+        }
+    }
+}
+
+/// Subscription builder: streams a job's output tagged with its id.
+pub fn job_stream(data: &(u64, CommandSpec)) -> impl Stream<Item = (u64, CmdEvent)> + use<> {
+    let (id, spec) = data.clone();
+    stream_command(spec).map(move |event| (id, event))
+}
+
+/// Shows the System & Maintenance tab: in the running hub, or else in a new
+/// one, which opens there.
+pub async fn open_maintenance() -> Result<(), String> {
+    if koon_ipc::request_show_maintenance().await.is_ok() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    spawn_detached(&exe.to_string_lossy(), &[]).map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub async fn reboot() -> Result<(), String> {
+    run_ok("systemctl", &["reboot"], Duration::from_secs(30)).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -52,6 +91,7 @@ impl Tools {
 /// Result of checking for OS and Flatpak updates.
 #[derive(Debug, Clone, Default)]
 pub struct UpdateCheck {
+    pub bootc: Option<Result<SystemImage, String>>,
     pub ostree: Option<Result<OstreeStatus, String>>,
     /// `Some(true)` if an OS update is available.
     pub os_update: Option<Result<Option<bool>, String>>,
@@ -97,7 +137,27 @@ pub async fn ostree_status() -> Result<OstreeStatus, String> {
     }
 }
 
-/// Checks rpm-ostree and Flatpak for pending updates (concurrently).
+/// Reads `bootc status`. This fails where bootc only answers to root; callers
+/// then rely on rpm-ostree (see [`bootc::resolve`]).
+pub async fn bootc_status() -> Result<SystemImage, String> {
+    let json =
+        run_ok("bootc", &["status", "--format=json"], QUERY_TIMEOUT).await.map_err(|e| e.to_string())?;
+    bootc::parse_status(&json)
+}
+
+/// The system image state from whichever tools exist.
+pub async fn system_image(tools: Tools) -> Option<Result<SystemImage, String>> {
+    let bootc = async { if tools.bootc { Some(bootc_status().await) } else { None } };
+    let ostree = async { if tools.rpm_ostree { Some(ostree_status().await) } else { None } };
+    let (bootc, ostree) = tokio::join!(bootc, ostree);
+    bootc::resolve(bootc.as_ref(), ostree.as_ref())
+}
+
+pub fn flatpak_update_command() -> CommandSpec {
+    CommandSpec::new("flatpak", &["update", "-y", "--noninteractive"])
+}
+
+/// Checks the system image and Flatpak for pending updates (concurrently).
 pub async fn check_updates(tools: Tools) -> UpdateCheck {
     let mut check = UpdateCheck::default();
 
@@ -115,7 +175,16 @@ pub async fn check_updates(tools: Tools) -> UpdateCheck {
         }
         Some(run("flatpak", &["remote-ls", "--updates", "--columns=application"], CHECK_TIMEOUT).await)
     };
-    let (ostree, flatpak) = tokio::join!(ostree, flatpak);
+    let bootc = async { if tools.bootc { Some(bootc_status().await) } else { None } };
+    let (ostree, flatpak, bootc) = tokio::join!(ostree, flatpak, bootc);
+
+    if let Some(result) = bootc {
+        check.log.push((LogStream::Info, "$ bootc status --format=json".into()));
+        if let Err(err) = &result {
+            check.log.push((LogStream::Info, err.clone()));
+        }
+        check.bootc = Some(result);
+    }
 
     if let Some((status, upgrade)) = ostree {
         check.log.push((LogStream::Info, "$ rpm-ostree status --json".into()));
@@ -222,6 +291,8 @@ pub enum Install {
     Missing,
     Rpm,
     Flatpak,
+    /// On `PATH`: part of the system image, or installed some other way.
+    System,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,9 +368,7 @@ pub async fn gaming_status(tools: Tools) -> GamingStatus {
     let (rpm, steam_flatpak, (gm_enabled, gm_active), steam_running) =
         tokio::join!(rpm, steam_flatpak, gamemode_active, steam_running);
 
-    let rpm_install = |c: Component| {
-        if rpm.contains(&c.rpm_name()) { Install::Rpm } else { Install::Missing }
-    };
+    let rpm_install = |c: Component| component_install(c, tools, &rpm);
     let steam_install = match rpm_install(Component::Steam) {
         Install::Rpm => Install::Rpm,
         _ if steam_flatpak => Install::Flatpak,
@@ -327,9 +396,21 @@ pub async fn gaming_status(tools: Tools) -> GamingStatus {
     }
 }
 
+fn component_install(c: Component, tools: Tools, rpm: &[&str]) -> Install {
+    if tools.has_binary(c) {
+        Install::System
+    } else if rpm.contains(&c.rpm_name()) {
+        Install::Rpm
+    } else {
+        Install::Missing
+    }
+}
+
 /// The command that installs a missing component, if one applies here.
 ///
-/// rpm-ostree layering is privileged and goes through [`elevate`].
+/// rpm-ostree layering is privileged and goes through [`elevate`]. It is never
+/// offered on bootc systems, where a layered package stops image updates, or
+/// for a component that is already there.
 pub fn install_command(c: Component, tools: Tools) -> Option<CommandSpec> {
     install_command_with(c, tools, elevate)
 }
@@ -344,7 +425,9 @@ fn install_command_with(
             "flatpak",
             &["install", "-y", "--noninteractive", "flathub", STEAM_FLATPAK],
         )),
-        Component::GameMode | Component::MangoHud if tools.rpm_ostree => {
+        Component::GameMode | Component::MangoHud
+            if tools.rpm_ostree && !tools.bootc && !tools.has_binary(c) =>
+        {
             Some(elevate(CommandSpec::new("rpm-ostree", &["install", "-y", "--idempotent", c.rpm_name()])))
         }
         _ => None,
@@ -408,5 +491,23 @@ mod tests {
         );
         // Flatpak installs stay unprivileged (per-user/system helper handles auth).
         assert_eq!(install_command_with(Component::Steam, ostree, pkexec).unwrap().program, "flatpak");
+    }
+
+    #[test]
+    fn present_or_bootc_components_are_never_layered() {
+        let pkexec = |spec| koon_sys::elevate_with(spec, false, true);
+        let ostree = Tools { rpm_ostree: true, flatpak: true, ..Tools::default() };
+        let built_in = Tools { gamemoderun: true, mangohud: true, ..ostree };
+        let bootc = Tools { bootc: true, ..ostree };
+        for c in [Component::GameMode, Component::MangoHud] {
+            assert_eq!(component_install(c, built_in, &[]), Install::System);
+            assert!(install_command_with(c, built_in, pkexec).is_none());
+            // Missing from a bootc image: still not layered.
+            assert_eq!(component_install(c, bootc, &[]), Install::Missing);
+            assert!(install_command_with(c, bootc, pkexec).is_none());
+        }
+        assert_eq!(component_install(Component::MangoHud, ostree, &["mangohud"]), Install::Rpm);
+        assert_eq!(component_install(Component::Steam, built_in, &[]), Install::Missing);
+        assert!(install_command_with(Component::Steam, bootc, pkexec).is_some());
     }
 }

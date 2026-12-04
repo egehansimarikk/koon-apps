@@ -2,6 +2,7 @@
 
 mod accent_button;
 mod banner;
+mod confirm;
 mod glass_card;
 mod log_viewer;
 mod sparkline;
@@ -10,6 +11,7 @@ mod toggle_row;
 
 pub use accent_button::{accent_button, ghost_button, segmented, spinner};
 pub use banner::banner;
+pub use confirm::{confirm_card, modal};
 pub use glass_card::{glass_card, glass_card_with};
 pub use log_viewer::{LogBuffer, LogLine, LogStream, log_viewer};
 pub use sparkline::sparkline;

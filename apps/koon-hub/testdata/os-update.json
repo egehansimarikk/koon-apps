@@ -1,0 +1,7 @@
+{
+  "kind": "unit_failed",
+  "unit": "bootc-fetch-apply-updates.service",
+  "scope": "system",
+  "exit_code": 1,
+  "log": "2026-12-04T09:12:01+03:00 koon systemd[1]: Starting bootc-fetch-apply-updates.service - Apply bootc updates...\n2026-12-04T09:12:44+03:00 koon bootc[2211]: error: Upgrading: Pulling: Fetching manifest: Get \"https://ghcr.io/v2/\": dial tcp: lookup ghcr.io: no such host\n2026-12-04T09:12:44+03:00 koon systemd[1]: bootc-fetch-apply-updates.service: Main process exited, code=exited, status=1/FAILURE\n2026-12-04T09:12:44+03:00 koon systemd[1]: bootc-fetch-apply-updates.service: Failed with result 'exit-code'."
+}

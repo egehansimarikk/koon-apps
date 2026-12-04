@@ -68,6 +68,10 @@ struct JsonDeployment {
     container_image_reference: Option<String>,
     #[serde(default, rename = "requested-packages")]
     requested_packages: Vec<String>,
+    #[serde(default, rename = "requested-local-packages")]
+    requested_local_packages: Vec<String>,
+    #[serde(default, rename = "requested-base-removals")]
+    requested_base_removals: Vec<String>,
 }
 
 /// Parses `rpm-ostree status --json`.
@@ -82,7 +86,9 @@ pub fn parse_rpm_ostree_status_json(json: &str) -> Result<OstreeStatus, ParseErr
             booted: d.booted,
             staged: d.staged,
             pinned: d.pinned,
-            layered_packages: d.requested_packages,
+            // Everything that stops bootc from managing the deployment.
+            layered_packages: [d.requested_packages, d.requested_local_packages, d.requested_base_removals]
+                .concat(),
         })
         .collect();
     let state = Some(match raw.transaction {
@@ -368,6 +374,14 @@ Deployments:
                 .unwrap();
         assert_eq!(busy.state.as_deref(), Some("busy"));
         assert!(parse_rpm_ostree_status_json("not json").is_err());
+    }
+
+    #[test]
+    fn json_overrides_count_as_layering() {
+        let json = r#"{"deployments": [{"booted": true,
+            "requested-local-packages": ["tool-1.0.rpm"], "requested-base-removals": ["firefox"]}]}"#;
+        let s = parse_rpm_ostree_status_json(json).unwrap();
+        assert_eq!(s.deployments[0].layered_packages, ["tool-1.0.rpm", "firefox"]);
     }
 
     #[test]

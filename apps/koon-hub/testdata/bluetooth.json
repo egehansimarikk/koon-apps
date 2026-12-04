@@ -1,0 +1,7 @@
+{
+  "kind": "unit_failed",
+  "unit": "bluetooth.service",
+  "scope": "system",
+  "exit_code": 1,
+  "log": "2026-12-04T10:00:00+03:00 koon bluetoothd[900]: Failed to access management interface\n2026-12-04T10:00:00+03:00 koon systemd[1]: bluetooth.service: Failed with result 'exit-code'."
+}

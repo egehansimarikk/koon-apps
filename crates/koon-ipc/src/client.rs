@@ -18,8 +18,8 @@ use crate::clip::{CLIP_BUS_NAME, CLIP_OBJECT_PATH, ClipProxy, ClipService};
 use crate::hub::{HUB_BUS_NAME, HUB_OBJECT_PATH, HubProxy, HubService};
 use crate::perf::{PERF_BUS_NAME, PERF_OBJECT_PATH, PerfProxy, PerfService};
 use crate::types::{
-    AudioRequest, AudioState, CaptureRequest, ClipRequest, GpuMode, PerfState, PowerProfile, ReplayStatus,
-    SystemStatus, ThemePalette,
+    AudioRequest, AudioState, CaptureRequest, ClipRequest, GpuMode, HubRequest, PerfState, PowerProfile,
+    ReplayStatus, SystemStatus, ThemePalette,
 };
 use crate::wall::{WALL_BUS_NAME, WALL_OBJECT_PATH, WallProxy, WallService};
 
@@ -163,27 +163,17 @@ pub struct HubHandle {
 }
 
 impl HubHandle {
-    /// Exports `org.koon.Hub` on the session bus, or returns a no-op handle.
-    pub async fn serve() -> Self {
-        let result = async {
-            connection::Builder::session()?
-                .name(HUB_BUS_NAME)?
-                .serve_at(HUB_OBJECT_PATH, HubService::default())?
-                .build()
-                .await
-        }
-        .await;
+    /// Exports `org.koon.Hub`; control requests arrive on the receiver. Falls
+    /// back to a no-op handle (whose receiver never yields).
+    pub async fn serve() -> (Self, UnboundedReceiver<HubRequest>) {
+        let (tx, rx) = unbounded_channel();
+        let conn = export(HUB_BUS_NAME, HUB_OBJECT_PATH, HubService::new(Some(tx))).await;
+        (Self { conn }, rx)
+    }
 
-        match result {
-            Ok(conn) => {
-                debug!("exported {HUB_BUS_NAME} on the session bus");
-                Self { conn: Some(conn) }
-            }
-            Err(err) => {
-                warn!("IPC disabled: cannot export {HUB_BUS_NAME}: {err}");
-                Self::disabled()
-            }
-        }
+    /// [`serve`](Self::serve) as a stream, convenient for `iced::Task::run`.
+    pub fn serve_stream() -> impl Stream<Item = ServiceEvent<Self, HubRequest>> + Send + 'static {
+        service_stream(Self::serve())
     }
 
     pub fn disabled() -> Self {
@@ -550,6 +540,17 @@ pub async fn request_save_replay() -> Result<(), ServiceError> {
     proxy.save_replay().await.map_err(map_call_error)
 }
 
+/// Asks the running hub to show its System & Maintenance tab.
+pub async fn request_show_maintenance() -> Result<(), ServiceError> {
+    // Calling a name nobody owns could otherwise try to activate it.
+    if !name_has_owner(HUB_BUS_NAME).await {
+        return Err(ServiceError::Unavailable);
+    }
+    let conn = Connection::session().await.map_err(|_| ServiceError::Unavailable)?;
+    let proxy = HubProxy::new(&conn).await.map_err(|_| ServiceError::Unavailable)?;
+    proxy.show_maintenance().await.map_err(map_call_error)
+}
+
 /// Sends a popup request (`--toggle`, `--show`, `--hide`) to the running
 /// `org.koon.Clip` owner.
 pub async fn request_clip(request: ClipRequest) -> Result<(), ServiceError> {
@@ -864,5 +865,14 @@ mod tests {
 
         handle.publish_busy(true).await;
         assert!(proxy.busy().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn hub_show_maintenance_is_forwarded() {
+        let (tx, mut rx) = unbounded_channel();
+        let (_server, client) = p2p_pair(HUB_OBJECT_PATH, HubService::new(Some(tx))).await;
+        let proxy = HubProxy::builder(&client).cache_properties(CacheProperties::No).build().await.unwrap();
+        proxy.show_maintenance().await.unwrap();
+        assert_eq!(rx.recv().await, Some(HubRequest::ShowMaintenance));
     }
 }

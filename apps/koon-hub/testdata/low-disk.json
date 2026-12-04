@@ -1,0 +1,6 @@
+{
+  "kind": "low_disk_space",
+  "mount": "/sysroot",
+  "free_bytes": 1610612736,
+  "critical": true
+}

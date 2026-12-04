@@ -1,0 +1,7 @@
+{
+  "kind": "unit_failed",
+  "unit": "pipewire.service",
+  "scope": "user",
+  "exit_code": 139,
+  "log": "2026-12-04T11:30:00+03:00 koon systemd[1500]: pipewire.service: Main process exited, code=dumped, status=11/SEGV"
+}
