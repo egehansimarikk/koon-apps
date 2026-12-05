@@ -100,7 +100,7 @@ It is released on its own, not in the suite's tarball: tags `browser-v*` publish
 | `~/.config/koon/browser.json` | The browser's own options (`hardware_acceleration`, `update_check`) |
 | `~/.config/koon/browser-flags.conf` | Extra Chromium switches, whitespace-separated (`#` comments), for example `--disable-gpu` |
 
-`koon-browser [--new-window] [URL|FILE]...` opens tabs; a second start hands them to the running browser. It picks Wayland or X11 by itself; `KOON_BROWSER_OZONE=x11` or `wayland` forces one. Policies shipped in `usr/lib/koon-browser/policies/` set the new tab page and turn off Google sign-in, sync and usage reports.
+`koon-browser [--new-window] [URL|FILE]...` opens tabs; a second start hands them to the running browser. It picks Wayland or X11 by itself; `KOON_BROWSER_OZONE=x11` or `wayland` forces one. Policies shipped in `usr/lib/koon-browser/policies/` set the new tab page and turn off Google sign-in, sync and usage reports. The browser never asks at start to become the default; **Make default** in Chromium's settings (`chrome://settings/defaultBrowser`) sets it.
 
 **WebHID devices.** Opening a device needs read and write access to its `/dev/hidraw*` node. Kōon OS grants that for common keyboards and mice. When a site is refused any other connected device, the browser shows a notification with **Grant access**. That button runs `koon-hub --webhid-access VVVV:PPPP`, which asks for confirmation and a password, then adds one line for the device to `/etc/udev/rules.d/70-koon-webhid-user.rules`. Delete the line and run `udevadm control --reload` to take access back. Sites keep their permission across restarts only for devices that report a serial number.
 

@@ -60,6 +60,10 @@ pub fn browser_switches(
         // No background downloads from Google's component updater: the
         // Widevine CDM is installed by Kōon Hub when the user asks for it.
         Switch::new("disable-component-update", None),
+        // No "make me your default browser" prompt at start. Not the
+        // DefaultBrowserSettingEnabled policy: false also disables the
+        // "Make default" button in Chromium's settings.
+        Switch::new("no-default-browser-check", None),
     ];
     if !options.hardware_acceleration {
         switches.push(Switch::new("disable-gpu", None));
@@ -115,15 +119,18 @@ mod tests {
 
         let on = Options::default();
         let s = browser_switches(&paths, on, None, vec![]);
-        assert_eq!(names(&s), ["class", "disk-cache-dir", "disable-component-update"]);
+        assert_eq!(
+            names(&s),
+            ["class", "disk-cache-dir", "disable-component-update", "no-default-browser-check"]
+        );
         assert_eq!(s[0].value.as_deref(), Some("org.koon.Browser"));
         assert_eq!(s[1].value.as_deref(), Some("/c/koon-browser"));
 
         let s = browser_switches(&paths, on, Some("x11"), vec![Switch::new("disable-gpu", None)]);
-        assert_eq!(names(&s)[3..], ["ozone-platform", "disable-gpu"]);
-        assert_eq!(names(&browser_switches(&paths, on, Some("mir"), vec![])).len(), 3);
+        assert_eq!(names(&s)[4..], ["ozone-platform", "disable-gpu"]);
+        assert_eq!(names(&browser_switches(&paths, on, Some("mir"), vec![])).len(), 4);
 
         let off = Options { hardware_acceleration: false, ..Options::default() };
-        assert_eq!(names(&browser_switches(&paths, off, None, vec![]))[3..], ["disable-gpu"]);
+        assert_eq!(names(&browser_switches(&paths, off, None, vec![]))[4..], ["disable-gpu"]);
     }
 }
