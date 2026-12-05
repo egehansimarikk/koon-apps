@@ -54,6 +54,13 @@ for type in text/html text/xml application/xhtml+xml x-scheme-handler/http x-sch
     [[ ";$mime" == *";$type;"* ]] || fail "org.koon.Browser.desktop does not list $type in MimeType"
 done
 
+# Recommended (user-changeable) policy: the bookmark bar shows on every tab by
+# default (Chrome's BookmarkBarEnabled, i.e. bookmark_bar.show_on_all_tabs),
+# in new profiles and in existing ones that never toggled it.
+recommended="$lib/policies/recommended/koon.json"
+grep -Eq '"BookmarkBarEnabled"[[:space:]]*:[[:space:]]*true' "$recommended" ||
+    fail "policies/recommended/koon.json does not enable BookmarkBarEnabled"
+
 # The binary finds libcef.so through its $ORIGIN runpath, with no LD_LIBRARY_PATH.
 missing="$(env -u LD_LIBRARY_PATH ldd "$lib/koon-browser" "$lib/libcef.so" | grep 'not found' || true)"
 [[ -z "$missing" ]] || fail "missing libraries:
