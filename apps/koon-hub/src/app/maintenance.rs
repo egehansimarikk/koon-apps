@@ -259,6 +259,10 @@ impl App {
             Ok(()) if running => {
                 (BadgeKind::Info, format!("{} {}", spinner(self.spin), lang.t("common.running")))
             }
+            // A program that is there shows as installed until a run says more.
+            Ok(()) if card.installed == Some(true) && card.state == RunState::Idle => {
+                (BadgeKind::Ok, lang.t("hub.main.installed").to_owned())
+            }
             Ok(()) => card.state.badge(lang),
         };
         // The justfile's own comment is English, so it only replaces that text.
@@ -285,7 +289,11 @@ impl App {
         let button = if running {
             ghost_button(lang.t("common.running"), None, Some(self.spin))
         } else {
-            let label = if card.state == RunState::Succeeded {
+            let label = if card.installed == Some(true) {
+                lang.t("hub.maintenance.reinstall_update")
+            } else if card.installed == Some(false) {
+                lang.t("hub.main.install")
+            } else if card.state == RunState::Succeeded {
                 lang.t("hub.maintenance.run_again")
             } else {
                 lang.t("hub.maintenance.run")

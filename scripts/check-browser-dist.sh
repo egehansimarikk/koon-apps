@@ -44,6 +44,16 @@ for exe in usr/bin/koon-browser usr/lib/koon-browser/koon-browser usr/lib/koon-b
     [[ "$(stat -c %a "$work/$name/$exe")" == 755 ]] || fail "$exe is not mode 0755"
 done
 
+# Default browser: the wrapper names the desktop entry in CHROME_DESKTOP, and
+# the entry claims web pages and links (koon-os's build checks the same).
+grep -qx 'export CHROME_DESKTOP=org.koon.Browser.desktop' "$work/$name/usr/bin/koon-browser" ||
+    fail "usr/bin/koon-browser does not export CHROME_DESKTOP=org.koon.Browser.desktop"
+entry="$work/$name/usr/share/applications/org.koon.Browser.desktop"
+mime="$(sed -n 's/^MimeType=//p' "$entry")"
+for type in text/html text/xml application/xhtml+xml x-scheme-handler/http x-scheme-handler/https; do
+    [[ ";$mime" == *";$type;"* ]] || fail "org.koon.Browser.desktop does not list $type in MimeType"
+done
+
 # The binary finds libcef.so through its $ORIGIN runpath, with no LD_LIBRARY_PATH.
 missing="$(env -u LD_LIBRARY_PATH ldd "$lib/koon-browser" "$lib/libcef.so" | grep 'not found' || true)"
 [[ -z "$missing" ]] || fail "missing libraries:

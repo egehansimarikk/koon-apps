@@ -129,6 +129,9 @@ struct RecipeCard {
     state: RunState,
     log: LogBuffer,
     log_open: bool,
+    /// For recipes that install a program: whether it is installed. Checked
+    /// at start and after each run.
+    installed: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -231,12 +234,13 @@ impl App {
         let lang = Lang::detect();
         let recipes = RECIPES
             .iter()
-            .map(|_| RecipeCard {
+            .map(|def| RecipeCard {
                 available: Err(lang.t("hub.main.checking").into()),
                 doc: None,
                 state: RunState::Idle,
                 log: LogBuffer::default(),
                 log_open: false,
+                installed: recipes::installed(def),
             })
             .collect();
 
@@ -686,6 +690,9 @@ impl App {
             _ => RunState::Failed(code),
         };
         self.set_run_state(kind, state);
+        if let JobKind::Recipe(i) = kind {
+            self.recipes[*i].installed = recipes::installed(&RECIPES[*i]);
+        }
         if let Some(stage) = self.stage.as_mut().filter(|s| !s.finished) {
             match kind {
                 JobKind::UpgradeOs => stage.os = Some(code),
