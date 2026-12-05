@@ -54,6 +54,12 @@ for type in text/html text/xml application/xhtml+xml x-scheme-handler/http x-sch
     [[ ";$mime" == *";$type;"* ]] || fail "org.koon.Browser.desktop does not list $type in MimeType"
 done
 
+# DefaultBrowserSettingEnabled=false does not only silence the prompt: it also
+# disables "Make default" in Chromium's settings.
+if grep -q '"DefaultBrowserSettingEnabled"' "$lib/policies/managed/koon.json"; then
+    fail "policies/managed/koon.json sets DefaultBrowserSettingEnabled"
+fi
+
 # Recommended (user-changeable) policy: the bookmark bar shows on every tab by
 # default (Chrome's BookmarkBarEnabled, i.e. bookmark_bar.show_on_all_tabs),
 # in new profiles and in existing ones that never toggled it.
