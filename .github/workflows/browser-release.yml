@@ -17,12 +17,21 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
-# Runs on the persistent self-hosted VDS runner. It needs Rust (with rustfmt
-# and clippy), curl, python3, bzip2, binutils (strip), CEF's runtime libraries
-# (browser-dist-check lists any that are missing) and unprivileged user
-# namespaces (the smoke test runs the browser with its sandbox). CEF stays in
-# ~/.cache/koon-cef between runs, so no cache action; do not add actions that
-# manage ~/.cargo/bin.
+# Runs on the persistent self-hosted VDS runner (Ubuntu). It needs Rust (with
+# rustfmt and clippy), curl, python3, bzip2, binutils (strip) and passwordless
+# sudo for apt-get (CEF's runtime libraries). CEF stays in ~/.cache/koon-cef
+# between runs, so no cache action; do not add actions that manage
+# ~/.cargo/bin.
+#
+# The smoke test runs the browser with its sandbox, which needs unprivileged
+# user namespaces. Ubuntu restricts them through AppArmor, so the host has
+# /etc/apparmor.d/koon-browser-smoke (set up by hand, once):
+#
+#   abi <abi/5.0>,
+#   include <tunables/global>
+#   profile koon-browser-smoke /home/runner/actions-runner-koon-apps/_work/_temp/tmp.*/koon-browser-linux-x86_64/usr/lib/koon-browser/koon-browser flags=(unconfined) {
+#     userns,
+#   }
 jobs:
   build:
     name: Test, build & publish
@@ -46,6 +55,16 @@ jobs:
           }
           test -f ".github/release-notes/$GITHUB_REF_NAME.md"
 
+      # For browser-dist-check (ldd) and the smoke test. --no-upgrade: only add
+      # what is missing, so a run never restarts services on the shared host.
+      - name: Install CEF runtime libraries
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=300 update
+          sudo apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends --no-upgrade \
+              libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 \
+              libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
+              libcairo2 libpango-1.0-0 libnss3 libasound2t64 xvfb
+
       - name: Format and Clippy
         run: make browser-lint
 
@@ -60,7 +79,10 @@ jobs:
       - name: Verify the archive
         run: make browser-dist-check
 
+      # The AppArmor profile above matches the browser unpacked under TMPDIR.
       - name: Smoke test
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: make browser-smoke
 
       - uses: actions/upload-artifact@v4
