@@ -4,11 +4,18 @@
 //! `pkexec` themselves when there is no terminal, so user-scope steps
 //! (services, files in `$HOME`) apply to the right account.
 
-use koon_sys::CommandSpec;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use koon_sys::{CommandSpec, home_dir};
 
 use koon_i18n::Lang;
 
 pub const SECURE_BOOT: &str = "koon-secureboot";
+/// Installs the latest Nocturne release into `~/.local`, as the user.
+pub const NOCTURNE: &str = "install-nocturne";
+/// Where `install-nocturne` (Nocturne's `install.sh`) puts the program.
+const NOCTURNE_BIN: &str = ".local/bin/nocturne-deezer";
 /// Password `koon-secureboot` queues the key with; typed once in the firmware.
 pub const MOK_PASSWORD: &str = "koonos";
 
@@ -41,12 +48,19 @@ impl RecipeDef {
     }
 }
 
-pub const RECIPES: [RecipeDef; 6] = [
+pub const RECIPES: [RecipeDef; 7] = [
     RecipeDef {
         name: SECURE_BOOT,
         title: text("hub.recipes.secure_boot_key"),
         description: text("hub.recipes.queues_koon_os_key_so"),
         confirm: Some(text("hub.recipes.this_queues_koon_os_key")),
+    },
+    // Second, so it shares the first row with the Secure Boot key.
+    RecipeDef {
+        name: NOCTURNE,
+        title: text("hub.recipes.nocturne"),
+        description: text("hub.recipes.installs_nocturne_deezer_client"),
+        confirm: None,
     },
     RecipeDef {
         name: "setup-gaming",
@@ -82,6 +96,21 @@ pub const RECIPES: [RecipeDef; 6] = [
 
 pub fn find(name: &str) -> Option<&'static RecipeDef> {
     RECIPES.iter().find(|r| r.name == name)
+}
+
+/// Whether what the recipe installs is there: `Some` only for recipes that
+/// install a program (Nocturne).
+pub fn installed(def: &RecipeDef) -> Option<bool> {
+    (def.name == NOCTURNE).then(|| nocturne_installed_in(&home_dir()))
+}
+
+fn nocturne_path(home: &Path) -> PathBuf {
+    home.join(NOCTURNE_BIN)
+}
+
+/// `~/.local/bin/nocturne-deezer` exists and is executable.
+fn nocturne_installed_in(home: &Path) -> bool {
+    std::fs::metadata(nocturne_path(home)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// What `koon-secureboot` reported.
@@ -126,7 +155,26 @@ mod tests {
             assert_eq!(def.command().display(), format!("ujust {}", def.name));
         }
         assert!(find("koon-audio-eq").is_some());
+        assert_eq!(find(NOCTURNE).map(|d| d.command().display()), Some("ujust install-nocturne".into()));
+        assert_eq!(installed(find("koon-audio-eq").unwrap()), None);
         assert!(find("rm -rf").is_none());
+    }
+
+    #[test]
+    fn nocturne_detection() {
+        let home = std::env::temp_dir().join(format!("koon-hub-nocturne-{}", std::process::id()));
+        let bin = nocturne_path(&home);
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!nocturne_installed_in(&home));
+
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!nocturne_installed_in(&home), "not executable");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(nocturne_installed_in(&home));
+
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
