@@ -182,6 +182,24 @@
       "up_to_date_title": "すべて最新です",
       "updates_title": "更新があります"
     },
+    "certs": {
+      "badge_count": "{count} 件インストール済み",
+      "choose": "証明書を選択…",
+      "file_filter": "証明書",
+      "hint": "独自のルート証明書（.cer、.crt、.pem）を、システム全体と Kōon Browser、Chromium、Firefox で信頼します。",
+      "install_done": "証明書 {name} をシステム全体で信頼するようにしました。",
+      "invalid": "このファイルは有効な証明書ではありません。",
+      "no_openssl": "`openssl` がインストールされていないため、証明書を変換できません。",
+      "no_pkexec": "管理者アクセス（`pkexec`）を利用できません。",
+      "none": "独自の証明書はインストールされていません",
+      "nss_done": "{count} 個のブラウザー証明書ストアに登録しました。",
+      "nss_partial": "{count} 個のブラウザー証明書ストアには登録できませんでした。",
+      "nss_skipped": "nss-tools がインストールされるまで、ブラウザーへの登録をスキップしました（certutil が見つかりません）。",
+      "pick_title": "証明書を選択",
+      "remove": "削除",
+      "remove_done": "証明書 {name} を削除しました。",
+      "title": "証明書"
+    },
     "launchers": {
       "app_size": "アプリ: {size}",
       "data_size": "データ: {size}",
