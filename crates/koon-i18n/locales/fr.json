@@ -166,6 +166,23 @@
       "wireless_mice_keyboards_and_headphones": "Les souris, claviers et casques sans fil risquent de ne pas se connecter tant qu'il n'est pas redémarré.",
       "working": "En cours…"
     },
+    "background": {
+      "autostart_description": "Garde Kōon Hub dans la zone de notification et vérifie les mises à jour toutes les 4 heures",
+      "autostart_title": "Exécuter en arrière-plan",
+      "check_failed": "Impossible de vérifier les mises à jour.",
+      "flatpak_updates": {
+        "one": "{count} mise à jour Flatpak",
+        "other": "{count} mises à jour Flatpak"
+      },
+      "notify_open": "Ouvrir Kōon Hub",
+      "os_update": "Une nouvelle image système est disponible",
+      "tray_check": "Rechercher des mises à jour",
+      "tray_open": "Ouvrir Kōon Hub",
+      "tray_quit": "Quitter",
+      "up_to_date_body": "Aucune mise à jour du système ou de Flatpak n'est en attente.",
+      "up_to_date_title": "Tout est à jour",
+      "updates_title": "Mises à jour disponibles"
+    },
     "launchers": {
       "app_size": "Application : {size}",
       "data_size": "Données : {size}",

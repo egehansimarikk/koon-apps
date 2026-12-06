@@ -5,7 +5,9 @@ use iced::widget::{Column, column, container, row, space};
 use iced::{Alignment, Element, Length};
 use koon_ui::theme::{self, spacing};
 use koon_ui::typography::{body, caption, heading};
-use koon_ui::{BadgeKind, accent_button, banner, ghost_button, glass_card_with, spinner, status_badge};
+use koon_ui::{
+    BadgeKind, accent_button, banner, ghost_button, glass_card_with, spinner, status_badge, toggle_row,
+};
 
 use super::{App, Confirm, Job, JobKind, LogTarget, Message, RunState};
 use crate::alert::app::PKEXEC_DISMISSED;
@@ -38,7 +40,7 @@ impl App {
         if let Some(image) = self.system_image().filter(|i| i.layered) {
             page = page.push(self.layered_card(image));
         }
-        page.push(self.update_card()).push(self.setup_card())
+        page.push(self.update_card()).push(self.background_card()).push(self.setup_card())
     }
 
     fn image_card(&self) -> Element<'_, Message> {
@@ -237,6 +239,22 @@ impl App {
         content = content.push(actions.wrap()).push(self.updates_log_view());
 
         glass_card_with(lang.t("hub.maintenance.updates_rollback"), None::<Element<'_, Message>>, content)
+    }
+
+    fn background_card(&self) -> Element<'_, Message> {
+        let lang = self.lang;
+        let toggle = toggle_row(
+            lang.t("hub.background.autostart_title"),
+            lang.t("hub.background.autostart_description"),
+            Vec::<Element<'_, Message>>::new(),
+            self.background,
+            Some(Message::SetBackground),
+        );
+        glass_card_with(
+            lang.t("hub.background.autostart_title"),
+            None::<Element<'_, Message>>,
+            container(toggle).padding([10, 14]).style(theme::panel),
+        )
     }
 
     fn setup_card(&self) -> Element<'_, Message> {

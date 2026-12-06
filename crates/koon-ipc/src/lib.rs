@@ -2,7 +2,8 @@
 //!
 //! * `org.koon.Perf` ([`perf`]) — active power profile and GPU mode, exported by `koon-perf`.
 //! * `org.koon.Hub` ([`hub`]) — pending update counts, exported by `koon-hub`.
-//!   `org.koon.Hub.Watch` is owned by `koon-hub --watch-errors`.
+//!   `org.koon.Hub.Watch` is owned by `koon-hub --watch-errors`, and
+//!   `org.koon.Hub.Background` by `koon-hub --background`.
 //! * `org.koon.Audio` ([`audio`]) — default-sink volume/mute and EQ state, exported by `koon-audio`.
 //! * `org.koon.Capture` ([`capture`]) — replay-buffer status and control, exported by `koon-capture`.
 //! * `org.koon.Clip` ([`clip`]) — clipboard popup toggle and history changes, exported by `koon-clip`.
@@ -37,7 +38,10 @@ pub use client::{
     request_show_maintenance, theme_updates,
 };
 pub use clip::{CLIP_BUS_NAME, CLIP_OBJECT_PATH, CLIP_POPUP_BUS_NAME, ClipProxy, ClipService};
-pub use hub::{HUB_BUS_NAME, HUB_OBJECT_PATH, HUB_WATCH_BUS_NAME, HubProxy, HubService};
+pub use hub::{
+    HUB_BACKGROUND_BUS_NAME, HUB_BACKGROUND_OBJECT_PATH, HUB_BUS_NAME, HUB_OBJECT_PATH, HUB_WATCH_BUS_NAME,
+    HubProxy, HubService,
+};
 pub use perf::{PERF_BUS_NAME, PERF_OBJECT_PATH, PerfProxy, PerfService};
 pub use types::{
     AudioRequest, AudioState, CaptureRequest, ClipRequest, GpuMode, HubRequest, ParseStateError, PerfState,

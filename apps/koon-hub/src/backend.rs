@@ -106,6 +106,8 @@ pub struct UpdateCheck {
     pub ostree: Option<Result<OstreeStatus, String>>,
     /// `Some(true)` if an OS update is available.
     pub os_update: Option<Result<Option<bool>, String>>,
+    /// Which update `os_update` found (version and digest), when it names one.
+    pub os_update_id: Option<String>,
     pub flatpak: Option<Result<Vec<String>, String>>,
     /// Transcript to append to the updates log.
     pub log: Vec<(LogStream, String)>,
@@ -220,6 +222,10 @@ pub async fn check_updates(tools: Tools) -> UpdateCheck {
         check.ostree = Some(status);
 
         transcript(&mut check.log, "rpm-ostree upgrade --check", &upgrade);
+        check.os_update_id = upgrade
+            .as_ref()
+            .ok()
+            .and_then(|out| parsers::upgrade_fingerprint(&format!("{}\n{}", out.stdout, out.stderr)));
         check.os_update = Some(upgrade.map_err(|e| e.to_string()).and_then(|out| {
             let text = format!("{}\n{}", out.stdout, out.stderr);
             match parse_upgrade_check(&text) {

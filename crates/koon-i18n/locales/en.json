@@ -166,6 +166,23 @@
       "wireless_mice_keyboards_and_headphones": "Wireless mice, keyboards and headphones may not connect until it is restarted.",
       "working": "Working…"
     },
+    "background": {
+      "autostart_description": "Keep Kōon Hub in the system tray and check for updates every 4 hours",
+      "autostart_title": "Run in the background",
+      "check_failed": "Could not check for updates.",
+      "flatpak_updates": {
+        "one": "{count} Flatpak update",
+        "other": "{count} Flatpak updates"
+      },
+      "notify_open": "Open Kōon Hub",
+      "os_update": "A new system image is available",
+      "tray_check": "Check for Updates",
+      "tray_open": "Open Kōon Hub",
+      "tray_quit": "Quit",
+      "up_to_date_body": "No system or Flatpak updates are waiting.",
+      "up_to_date_title": "Everything is up to date",
+      "updates_title": "Updates available"
+    },
     "launchers": {
       "app_size": "App: {size}",
       "data_size": "Data: {size}",

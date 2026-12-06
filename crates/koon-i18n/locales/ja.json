@@ -166,6 +166,22 @@
       "wireless_mice_keyboards_and_headphones": "再起動するまで、ワイヤレスのマウス、キーボード、ヘッドホンが接続できない可能性があります。",
       "working": "処理中…"
     },
+    "background": {
+      "autostart_description": "Kōon Hub をシステムトレイに常駐させ、4 時間ごとに更新を確認します",
+      "autostart_title": "バックグラウンドで実行",
+      "check_failed": "更新を確認できませんでした。",
+      "flatpak_updates": {
+        "other": "{count} 件の Flatpak 更新"
+      },
+      "notify_open": "Kōon Hub を開く",
+      "os_update": "新しいシステムイメージが利用できます",
+      "tray_check": "更新を確認",
+      "tray_open": "Kōon Hub を開く",
+      "tray_quit": "終了",
+      "up_to_date_body": "保留中のシステム更新や Flatpak 更新はありません。",
+      "up_to_date_title": "すべて最新です",
+      "updates_title": "更新があります"
+    },
     "launchers": {
       "app_size": "アプリ: {size}",
       "data_size": "データ: {size}",

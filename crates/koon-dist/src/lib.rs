@@ -33,8 +33,9 @@ pub const APPS: [App; 6] = [
 ];
 
 /// Login-time background services: (desktop file stem, command line).
-pub const AUTOSTART: [(&str, &str); 3] = [
+pub const AUTOSTART: [(&str, &str); 4] = [
     ("org.koon.Clip.Daemon", "koon-clip --daemon"),
+    ("org.koon.Hub.Background", "koon-hub --background"),
     ("org.koon.Hub.Watch", "koon-hub --watch-errors"),
     ("org.koon.Wall.Restore", "koon-wall --restore"),
 ];

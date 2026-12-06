@@ -10,6 +10,9 @@ pub const HUB_BUS_NAME: &str = "org.koon.Hub";
 pub const HUB_OBJECT_PATH: &str = "/org/koon/Hub";
 /// Owned by `koon-hub --watch-errors` so only one watcher runs per user.
 pub const HUB_WATCH_BUS_NAME: &str = "org.koon.Hub.Watch";
+/// Owned by `koon-hub --background` (tray and update notifications), one per user.
+pub const HUB_BACKGROUND_BUS_NAME: &str = "org.koon.Hub.Background";
+pub const HUB_BACKGROUND_OBJECT_PATH: &str = "/org/koon/Hub/Background";
 
 /// Server-side object exported by `koon-hub`.
 #[derive(Debug, Default)]
