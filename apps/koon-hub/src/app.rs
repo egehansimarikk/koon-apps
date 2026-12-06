@@ -24,6 +24,7 @@ use crate::backend::{
 };
 use crate::background;
 use crate::bootc::{self, Engine, SystemImage};
+use crate::certs::{self, Anchor, Browsers};
 use crate::launchers::{self, DataSizes, Launcher, Statuses};
 use crate::parsers::{JustRecipe, OstreeStatus};
 use crate::recipes::{self, RECIPES, SecureBootOutcome};
@@ -166,6 +167,15 @@ pub enum Message {
     RemoveWidevine,
     /// The installed version after an install (`Some`) or removal (`None`).
     WidevineDone(Result<Option<CdmVersion>, String>),
+    CertsLoaded(Vec<Anchor>),
+    PickCertificate,
+    /// `None` when the file picker was closed.
+    CertificatePicked(Option<std::path::PathBuf>),
+    RemoveCertificate(Anchor),
+    CertsDone {
+        removed: bool,
+        result: Result<certs::Report, String>,
+    },
     Reboot,
     RebootRequested(Result<(), String>),
     DismissNotice,
@@ -234,6 +244,12 @@ pub struct App {
     widevine: Option<Option<CdmVersion>>,
     widevine_busy: bool,
     widevine_error: Option<String>,
+
+    // Custom certificates
+    /// `None` while listing.
+    certs: Option<Vec<Anchor>>,
+    certs_busy: bool,
+    certs_error: Option<String>,
 }
 
 impl App {
@@ -291,6 +307,9 @@ impl App {
             widevine: None,
             widevine_busy: false,
             widevine_error: None,
+            certs: None,
+            certs_busy: false,
+            certs_error: None,
         };
 
         let boot = Task::batch([
@@ -302,6 +321,7 @@ impl App {
             Task::perform(backend::koon_recipes(), Message::RecipesLoaded),
             Task::perform(backend::gaming_status(tools), Message::GamingLoaded),
             Task::perform(widevine::installed_version(cdm_root()), Message::WidevineLoaded),
+            Task::perform(certs::list(), Message::CertsLoaded),
         ]);
         (app, boot)
     }
@@ -317,7 +337,12 @@ impl App {
                 Subscription::run_with((job.id, job.spec.clone()), backend::job_stream).map(Message::Job),
             );
         }
-        if self.job.is_some() || self.checking || self.gaming_busy.is_some() || self.widevine_busy {
+        if self.job.is_some()
+            || self.checking
+            || self.gaming_busy.is_some()
+            || self.widevine_busy
+            || self.certs_busy
+        {
             subs.push(iced::time::every(SPINNER_INTERVAL).map(|_| Message::Spin));
         }
         subs.push(koon_ui::accent_subscription().map(Message::Accent));
@@ -680,6 +705,57 @@ impl App {
                 }
                 Task::none()
             }
+            Message::CertsLoaded(list) => {
+                self.certs = Some(list);
+                Task::none()
+            }
+            Message::PickCertificate => {
+                if self.certs_busy {
+                    return Task::none();
+                }
+                let (title, filter) =
+                    (self.lang.t("hub.certs.pick_title"), self.lang.t("hub.certs.file_filter"));
+                Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .set_title(title)
+                            .add_filter(filter, &certs::PICKER_EXTENSIONS)
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::CertificatePicked,
+                )
+            }
+            Message::CertificatePicked(None) => Task::none(),
+            Message::CertificatePicked(Some(path)) => {
+                if self.certs_busy {
+                    return Task::none();
+                }
+                self.certs_busy = true;
+                self.certs_error = None;
+                Task::perform(certs::install(path), |result| Message::CertsDone { removed: false, result })
+            }
+            Message::RemoveCertificate(anchor) => {
+                if self.certs_busy {
+                    return Task::none();
+                }
+                self.certs_busy = true;
+                self.certs_error = None;
+                Task::perform(certs::remove(anchor), |result| Message::CertsDone { removed: true, result })
+            }
+            Message::CertsDone { removed, result } => {
+                self.certs_busy = false;
+                match result {
+                    Ok(report) => self.notice = Some(self.certs_notice(&report, removed)),
+                    Err(err) if certs::was_cancelled(&err) => {}
+                    Err(err) => {
+                        tracing::warn!("Certificates: {err}");
+                        self.certs_error = Some(self.certs_error_text(&err));
+                    }
+                }
+                Task::perform(certs::list(), Message::CertsLoaded)
+            }
             Message::Reboot => Task::perform(backend::reboot(), Message::RebootRequested),
             Message::RebootRequested(result) => {
                 if let Err(err) = result {
@@ -864,7 +940,8 @@ impl App {
                 .push(self.apps_card())
                 .push(self.launchers_card())
                 .push(self.gaming_card())
-                .push(self.widevine_card()),
+                .push(self.widevine_card())
+                .push(self.certs_card()),
         };
 
         let base = scrollable(container(page).padding(spacing::XL).width(Length::Fill))
@@ -1068,6 +1145,93 @@ impl App {
                 .push(caption(format!("{} {err}", lang.t("hub.main.failed_prefix"))).color(theme::DANGER));
         }
         glass_card_with(lang.t("hub.main.media_drm_support"), Some(badge), content)
+    }
+
+    /// The banner after an install or removal.
+    fn certs_notice(&self, report: &certs::Report, removed: bool) -> (BadgeKind, String) {
+        let lang = self.lang;
+        let key = if removed { "hub.certs.remove_done" } else { "hub.certs.install_done" };
+        let mut text = lang.tf(key, &[("name", report.name.as_str())]);
+        let mut kind = BadgeKind::Ok;
+        match report.browsers {
+            Browsers::Skipped => {
+                text = format!("{text} {}", lang.t("hub.certs.nss_skipped"));
+                kind = BadgeKind::Warn;
+            }
+            Browsers::Done { ok, failed } => {
+                if ok > 0 && !removed {
+                    text = format!("{text} {}", lang.tf("hub.certs.nss_done", &[("count", &ok.to_string())]));
+                }
+                if failed > 0 {
+                    text = format!(
+                        "{text} {}",
+                        lang.tf("hub.certs.nss_partial", &[("count", &failed.to_string())])
+                    );
+                    kind = BadgeKind::Warn;
+                }
+            }
+        }
+        (kind, text)
+    }
+
+    fn certs_error_text(&self, err: &str) -> String {
+        let key = match err {
+            "invalid" => Some("hub.certs.invalid"),
+            "no_openssl" => Some("hub.certs.no_openssl"),
+            _ => None,
+        };
+        match key {
+            Some(key) => self.lang.t(key).to_owned(),
+            None => format!("{} {err}", self.lang.t("hub.main.failed_prefix")),
+        }
+    }
+
+    fn certs_card(&self) -> Element<'_, Message> {
+        let lang = self.lang;
+        let idle = !self.certs_busy;
+        let badge = match &self.certs {
+            None => status_badge(BadgeKind::Idle, "…"),
+            Some(list) if list.is_empty() => status_badge(BadgeKind::Idle, lang.t("hub.main.not_installed")),
+            Some(list) => status_badge(
+                BadgeKind::Ok,
+                lang.tf("hub.certs.badge_count", &[("count", &list.len().to_string())]),
+            ),
+        };
+        let pick: Element<'_, Message> = if self.certs_busy {
+            ghost_button(lang.t("hub.main.working"), None, Some(self.spin)).into()
+        } else {
+            accent_button(lang.t("hub.certs.choose"), Some(Message::PickCertificate)).into()
+        };
+
+        let mut content = column![caption(lang.t("hub.certs.hint")), pick].spacing(spacing::SM);
+        match &self.certs {
+            Some(list) if list.is_empty() => {
+                content = content.push(caption(lang.t("hub.certs.none")));
+            }
+            Some(list) => {
+                for anchor in list {
+                    let remove = ghost_button(
+                        lang.t("hub.certs.remove"),
+                        idle.then(|| Message::RemoveCertificate(anchor.clone())),
+                        None,
+                    );
+                    content = content.push(
+                        container(
+                            row![body(anchor.file.as_str()), space::horizontal(), remove]
+                                .spacing(spacing::MD)
+                                .align_y(Alignment::Center),
+                        )
+                        .padding([10, 14])
+                        .style(theme::panel),
+                    );
+                }
+            }
+            None => {}
+        }
+        if let Some(err) = &self.certs_error {
+            content = content.push(caption(err.as_str()).color(theme::DANGER));
+        }
+        glass_card_with(lang.t("hub.certs.title"), Some(badge), content)
     }
 
     fn gaming_card(&self) -> Element<'_, Message> {
@@ -1343,6 +1507,50 @@ mod tests {
 
         let _ = app.update(Message::WidevineDone(Err("the download does not match its SHA-512".into())));
         assert_shows(app.view(), size, "Failed: the download does not match its SHA-512");
+    }
+
+    #[test]
+    fn certificate_card_lists_and_reports() {
+        let size = Size::new(960.0, 1800.0);
+        let mut app = app();
+        app.tab = Tab::Apps;
+        let anchor = |n: &str| Anchor { file: format!("{n}.pem"), nickname: n.into() };
+        let _ = app.update(Message::CertsLoaded(vec![]));
+        assert_shows(app.view(), size, "Certificates");
+        assert_shows(app.view(), size, "No custom certificates installed");
+        assert_shows(app.view(), size, "Choose certificate…");
+
+        let _ = app.update(Message::CertsLoaded(vec![anchor("corp")]));
+        assert_shows(app.view(), size, "corp.pem");
+        assert_shows(app.view(), size, "1 installed");
+        snapshot(app.view(), size, &app.theme(), "hub-certs");
+        for message in click(app.view(), size, "Remove") {
+            assert!(matches!(&message, Message::RemoveCertificate(a) if a.file == "corp.pem"), "{message:?}");
+        }
+
+        app.certs_busy = true;
+        let report = |browsers| certs::Report { name: "corp".into(), browsers };
+        let _ = app.update(Message::CertsDone {
+            removed: false,
+            result: Ok(report(Browsers::Done { ok: 3, failed: 0 })),
+        });
+        assert!(!app.certs_busy);
+        let (kind, text) = app.notice.clone().unwrap();
+        assert_eq!(kind, BadgeKind::Ok);
+        assert_eq!(
+            text,
+            "Certificate corp is now trusted system-wide. Registered in 3 browser certificate stores."
+        );
+
+        let _ = app.update(Message::CertsDone { removed: false, result: Ok(report(Browsers::Skipped)) });
+        let (kind, text) = app.notice.clone().unwrap();
+        assert_eq!(kind, BadgeKind::Warn);
+        assert!(text.contains("skipped until nss-tools is installed"), "{text}");
+
+        let _ = app.update(Message::CertsDone { removed: false, result: Err("invalid".into()) });
+        assert_shows(app.view(), size, "That file is not a valid certificate.");
+        let _ = app.update(Message::CertsDone { removed: false, result: Err("cancelled".into()) });
+        assert_eq!(app.certs_error.as_deref(), Some("That file is not a valid certificate."));
     }
 
     #[test]

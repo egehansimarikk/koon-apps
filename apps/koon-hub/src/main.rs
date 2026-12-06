@@ -15,6 +15,7 @@ mod app;
 mod backend;
 mod background;
 mod bootc;
+mod certs;
 mod cli;
 mod health;
 mod launchers;

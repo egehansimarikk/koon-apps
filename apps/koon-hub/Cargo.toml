@@ -11,6 +11,7 @@ koon-ui.workspace = true
 koon-ipc.workspace = true
 koon-i18n.workspace = true
 zbus.workspace = true
+rfd.workspace = true
 iced.workspace = true
 tokio.workspace = true
 futures.workspace = true

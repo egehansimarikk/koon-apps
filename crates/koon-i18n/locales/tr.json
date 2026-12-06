@@ -183,6 +183,24 @@
       "up_to_date_title": "Her şey güncel",
       "updates_title": "Güncellemeler mevcut"
     },
+    "certs": {
+      "badge_count": "{count} kurulu",
+      "choose": "Sertifika seç…",
+      "file_filter": "Sertifikalar",
+      "hint": "Özel bir kök sertifikayı (.cer, .crt veya .pem) tüm sistemde ve Kōon Tarayıcı, Chromium ile Firefox için güvenilir yapın.",
+      "install_done": "{name} sertifikası artık tüm sistemde güvenilir.",
+      "invalid": "Bu dosya geçerli bir sertifika değil.",
+      "no_openssl": "`openssl` kurulu değil, bu yüzden sertifika dönüştürülemiyor.",
+      "no_pkexec": "Yönetici erişimi (`pkexec`) kullanılamıyor.",
+      "none": "Kurulu özel sertifika yok",
+      "nss_done": "{count} tarayıcı sertifika deposuna kaydedildi.",
+      "nss_partial": "{count} tarayıcı sertifika deposuna kaydedilemedi.",
+      "nss_skipped": "nss-tools kurulana kadar tarayıcı kaydı atlandı (certutil bulunamadı).",
+      "pick_title": "Bir sertifika seçin",
+      "remove": "Kaldır",
+      "remove_done": "{name} sertifikası kaldırıldı.",
+      "title": "Sertifikalar"
+    },
     "launchers": {
       "app_size": "Uygulama: {size}",
       "data_size": "Veri: {size}",

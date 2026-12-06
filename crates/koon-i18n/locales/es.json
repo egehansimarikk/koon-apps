@@ -183,6 +183,24 @@
       "up_to_date_title": "Todo está al día",
       "updates_title": "Actualizaciones disponibles"
     },
+    "certs": {
+      "badge_count": "{count} instalado(s)",
+      "choose": "Elegir certificado…",
+      "file_filter": "Certificados",
+      "hint": "Confía en un certificado raíz personalizado (.cer, .crt o .pem) en todo el sistema y en Kōon Browser, Chromium y Firefox.",
+      "install_done": "El certificado {name} ahora es de confianza en todo el sistema.",
+      "invalid": "Ese archivo no es un certificado válido.",
+      "no_openssl": "`openssl` no está instalado, así que no se puede convertir el certificado.",
+      "no_pkexec": "El acceso de administrador (`pkexec`) no está disponible.",
+      "none": "No hay certificados personalizados instalados",
+      "nss_done": "Registrado en {count} almacenes de certificados de navegador.",
+      "nss_partial": "No se pudo registrar en {count} almacenes de certificados de navegador.",
+      "nss_skipped": "Se omitió el registro en los navegadores hasta que nss-tools esté instalado (no se encontró certutil).",
+      "pick_title": "Elige un certificado",
+      "remove": "Quitar",
+      "remove_done": "Certificado {name} quitado.",
+      "title": "Certificados"
+    },
     "launchers": {
       "app_size": "Aplicación: {size}",
       "data_size": "Datos: {size}",
