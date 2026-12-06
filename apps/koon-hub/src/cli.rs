@@ -11,6 +11,8 @@ Without options, opens the Kōon Hub window.
     --unit NAME          a failed systemd unit (add --user for a user unit)
     --payload FILE       a JSON failure description ('-' reads standard input)
   --watch-errors       Watch critical services and show an alert when one fails
+  --background         Stay in the system tray without opening the window, and
+                       notify when OS or Flatpak updates are available
   --dry-run            With --alert or --watch-errors: print recovery commands
                        instead of running them
   --webhid-access ID   Ask whether this session may use a WebHID device (ID is
@@ -35,6 +37,8 @@ pub enum Mode {
     Gui,
     Alert(AlertSource),
     Watch,
+    /// System tray icon and periodic update notifications; no window.
+    Background,
     WebhidAccess(DeviceId),
     WebhidApply(DeviceId),
     Help,
@@ -60,6 +64,7 @@ pub enum CliError {
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliError> {
     let mut args = args.into_iter();
     let (mut alert, mut watch, mut dry_run, mut user) = (false, false, false, false);
+    let mut background = false;
     let (mut unit, mut payload) = (None, None);
     let mut webhid = None;
 
@@ -69,6 +74,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
             "-V" | "--version" => return Ok(Args { mode: Mode::Version, dry_run: false }),
             "--alert" => alert = true,
             "--watch-errors" => watch = true,
+            "--background" => background = true,
             "--dry-run" => dry_run = true,
             "--user" => user = true,
             "--unit" => unit = Some(args.next().ok_or(CliError::MissingValue("--unit"))?),
@@ -92,13 +98,16 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
     }
 
     if let Some(mode) = webhid {
-        if alert || watch || dry_run || user || unit.is_some() || payload.is_some() {
+        if alert || watch || background || dry_run || user || unit.is_some() || payload.is_some() {
             return Err(CliError::Invalid("--webhid-access and --webhid-apply take no other options"));
         }
         return Ok(Args { mode, dry_run: false });
     }
     if alert && watch {
         return Err(CliError::Invalid("--alert and --watch-errors cannot be combined"));
+    }
+    if background && (alert || watch || dry_run || user || unit.is_some() || payload.is_some()) {
+        return Err(CliError::Invalid("--background takes no other options"));
     }
     if !alert && (unit.is_some() || payload.is_some() || user) {
         return Err(CliError::Invalid("--unit, --user and --payload need --alert"));
@@ -117,6 +126,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
         }
     } else if watch {
         Mode::Watch
+    } else if background {
+        Mode::Background
     } else {
         Mode::Gui
     };
@@ -135,6 +146,7 @@ mod tests {
     fn modes() {
         assert_eq!(parse(&[]).unwrap().mode, Mode::Gui);
         assert_eq!(parse(&["--watch-errors"]).unwrap().mode, Mode::Watch);
+        assert_eq!(parse(&["--background"]).unwrap().mode, Mode::Background);
         assert_eq!(
             parse(&["--alert", "--unit", "pipewire.service", "--user", "--dry-run"]).unwrap(),
             Args {
@@ -167,6 +179,9 @@ mod tests {
             &["--unit", "a.service"],
             &["--dry-run"],
             &["--alert", "--watch-errors"],
+            &["--background", "--watch-errors"],
+            &["--background", "--dry-run"],
+            &["--background", "--alert", "--unit", "a.service"],
             &["--nope"],
             &["--webhid-access"],
             &["--webhid-access", "28e9"],

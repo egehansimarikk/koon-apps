@@ -166,6 +166,23 @@
       "wireless_mice_keyboards_and_headphones": "Hizmet yeniden başlatılana kadar kablosuz fare, klavye ve kulaklıklar bağlanmayabilir.",
       "working": "Çalışıyor…"
     },
+    "background": {
+      "autostart_description": "Kōon Hub'ı sistem tepsisinde tutar ve güncellemeleri 4 saatte bir denetler",
+      "autostart_title": "Arka planda çalış",
+      "check_failed": "Güncellemeler denetlenemedi.",
+      "flatpak_updates": {
+        "one": "{count} Flatpak güncellemesi",
+        "other": "{count} Flatpak güncellemesi"
+      },
+      "notify_open": "Kōon Hub'ı aç",
+      "os_update": "Yeni bir sistem imajı mevcut",
+      "tray_check": "Güncellemeleri Denetle",
+      "tray_open": "Kōon Hub'ı Aç",
+      "tray_quit": "Çık",
+      "up_to_date_body": "Bekleyen sistem veya Flatpak güncellemesi yok.",
+      "up_to_date_title": "Her şey güncel",
+      "updates_title": "Güncellemeler mevcut"
+    },
     "launchers": {
       "app_size": "Uygulama: {size}",
       "data_size": "Veri: {size}",

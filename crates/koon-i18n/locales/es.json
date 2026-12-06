@@ -166,6 +166,23 @@
       "wireless_mice_keyboards_and_headphones": "Es posible que ratones, teclados y auriculares inalámbricos no se conecten hasta que se reinicie.",
       "working": "Trabajando…"
     },
+    "background": {
+      "autostart_description": "Mantiene Kōon Hub en la bandeja del sistema y busca actualizaciones cada 4 horas",
+      "autostart_title": "Ejecutar en segundo plano",
+      "check_failed": "No se pudieron buscar actualizaciones.",
+      "flatpak_updates": {
+        "one": "{count} actualización de Flatpak",
+        "other": "{count} actualizaciones de Flatpak"
+      },
+      "notify_open": "Abrir Kōon Hub",
+      "os_update": "Hay una nueva imagen del sistema disponible",
+      "tray_check": "Buscar actualizaciones",
+      "tray_open": "Abrir Kōon Hub",
+      "tray_quit": "Salir",
+      "up_to_date_body": "No hay actualizaciones del sistema ni de Flatpak pendientes.",
+      "up_to_date_title": "Todo está al día",
+      "updates_title": "Actualizaciones disponibles"
+    },
     "launchers": {
       "app_size": "Aplicación: {size}",
       "data_size": "Datos: {size}",

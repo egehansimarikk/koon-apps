@@ -2,6 +2,8 @@
 //! gaming stack and error alerts.
 //!
 //! * `koon-hub` opens the hub window.
+//! * `koon-hub --background` lives in the system tray, with no window, and
+//!   notifies about OS and Flatpak updates.
 //! * `koon-hub --alert …` shows the dialog for one failure.
 //! * `koon-hub --watch-errors` watches critical services, disk space and
 //!   health, the NVIDIA driver, temperatures and memory, and raises alerts.
@@ -11,6 +13,7 @@
 mod alert;
 mod app;
 mod backend;
+mod background;
 mod bootc;
 mod cli;
 mod health;
@@ -77,6 +80,14 @@ fn main() -> ExitCode {
                 .map_err(|e| format!("cannot start the tokio runtime: {e}"))
                 .and_then(|rt| rt.block_on(watch::run_watcher(args.dry_run))),
         ),
+        Mode::Background => report(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(|e| format!("cannot start the tokio runtime: {e}"))
+                .and_then(|rt| rt.block_on(background::run())),
+        ),
     }
 }
 
@@ -108,7 +119,11 @@ fn run_gui() -> iced::Result {
         .theme(App::theme)
         .style(|_, theme| koon_ui::app_style(theme))
         .subscription(App::subscription)
-        .window(window_settings(iced::Size::new(960.0, 900.0), iced::Size::new(720.0, 560.0)))
+        .window(iced::window::Settings {
+            // `App` decides: hand over to the tray service, or exit.
+            exit_on_close_request: false,
+            ..window_settings(iced::Size::new(960.0, 900.0), iced::Size::new(720.0, 560.0))
+        })
         .antialiasing(true)
         .run()
 }

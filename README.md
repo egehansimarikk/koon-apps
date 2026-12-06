@@ -6,7 +6,7 @@ Native desktop utilities for **Kōon OS**, written in Rust with [Iced](https://i
 
 | App | Purpose | D-Bus name | CLI flags | Suggested hotkey |
 | --- | --- | --- | --- | --- |
-| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, game launchers, gaming stack, Widevine for Kōon Browser, error alerts | `org.koon.Hub` | `--alert`, `--watch-errors`, `--dry-run`, `--webhid-access VVVV:PPPP` | |
+| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, game launchers, gaming stack, Widevine for Kōon Browser, error alerts | `org.koon.Hub` | `--alert`, `--watch-errors`, `--background`, `--dry-run`, `--webhid-access VVVV:PPPP` | |
 | `koon-perf` | Power profiles, GPU mode, live system telemetry | `org.koon.Perf` | none | |
 | `koon-audio` | Output devices, per-app volume, system-wide 10-band parametric EQ | `org.koon.Audio` | none | |
 | `koon-capture` | Screenshots and instant replay | `org.koon.Capture` | `--fullscreen`, `--region`, `--window`, `--no-clipboard`, `--save-replay`, `--replay-start [SECS]`, `--replay-stop`, `--daemon [SECS]` | `PrintScreen` → `koon-capture --region` |
@@ -27,6 +27,8 @@ bind = SUPER, V, exec, koon-clip --toggle
 `koon-hub` opens on **System & Maintenance**: the booted, staged and previous system images, **Check & Stage Update** (`bootc upgrade`, then `flatpak update`), **Rollback to Previous Version**, and the `ujust` setup recipes (Secure Boot key, gaming, codecs, boot options, audio). Privileged steps ask for a password through the desktop's polkit agent. A system with layered `rpm-ostree` packages is updated with `rpm-ostree` instead.
 
 `koon-hub --watch-errors` watches `bootc-fetch-apply-updates`, `supergfxd`, `nvidia-powerd`, `bluetooth` and `NetworkManager`, and the user's `pipewire`, `pipewire-pulse` and `wireplumber`. When one fails it sends a notification and opens a dialog with recovery buttons and the journal. Tasks that fail inside the hub open the same dialog. It uses only systemd, D-Bus and XDG autostart, so it works on any desktop. Compositors that do not run XDG autostart (labwc, for example) must start it themselves.
+
+`koon-hub --background` keeps Kōon Hub in the system tray with no window. About 45 seconds after login and every 4 hours it runs `rpm-ostree upgrade --check` and `flatpak remote-ls --updates`; when it finds an update it has not announced yet, it sends a desktop notification in your language, and clicking the notification or the tray icon opens the hub on **System & Maintenance**. The tray menu has **Open Kōon Hub**, **Check for Updates** and **Quit**. Closing the hub window leaves the tray running (a running update keeps the window, minimised). The **Run in the background** switch on System & Maintenance turns the login autostart on and off. The tray is a StatusNotifierItem: KDE, XFCE, Cinnamon and COSMIC show it, GNOME needs its AppIndicator extension, and notifications work without one. What it announced is remembered in `~/.local/share/koon/hub-notified.json`.
 
 Once a minute the watcher also checks things no failed unit reports:
 
@@ -62,6 +64,7 @@ All names are on the session bus, with object paths of the form `/org/koon/<Name
 
 - `org.koon.Hub`, `org.koon.Perf`, `org.koon.Audio`, `org.koon.Wall`: the app itself.
 - `org.koon.Hub.Watch`: the error watcher (`koon-hub --watch-errors`).
+- `org.koon.Hub.Background`: the tray and update notifier (`koon-hub --background`); its `Quit` method stops it.
 - `org.koon.Capture`: the replay daemon (`koon-capture --daemon`).
 - `org.koon.Clip`: the clipboard daemon (`koon-clip --daemon`), or a popup when no daemon is running. The popup also owns `org.koon.Clip.Popup`.
 
@@ -71,6 +74,7 @@ Three entries are installed to `/etc/xdg/autostart` by a system-wide install:
 
 - `koon-clip --daemon` records clipboard history.
 - `koon-hub --watch-errors` raises alerts for failed services.
+- `koon-hub --background` runs the tray icon and update notifications.
 - `koon-wall --restore` re-applies the saved wallpaper and accent colour.
 
 ### Files

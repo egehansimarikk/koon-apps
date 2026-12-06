@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Kōon Hub (background)
+Name[tr]=Kōon Hub (arka plan)
+Comment=Keeps Kōon Hub in the system tray and notifies about OS and Flatpak updates
+Comment[tr]=Kōon Hub'ı sistem tepsisinde tutar ve sistem ile Flatpak güncellemelerini bildirir
+Exec=koon-hub --background
+TryExec=koon-hub
+Icon=org.koon.Hub
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=2

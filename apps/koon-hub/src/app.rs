@@ -22,6 +22,7 @@ use crate::alert::{self, Failure, Payload, app::PKEXEC_DISMISSED};
 use crate::backend::{
     self, CmdEvent, CommandSpec, Component, GamingStatus, Install, KOON_JUSTFILE, Tools, UpdateCheck,
 };
+use crate::background;
 use crate::bootc::{self, Engine, SystemImage};
 use crate::launchers::{self, DataSizes, Launcher, Statuses};
 use crate::parsers::{JustRecipe, OstreeStatus};
@@ -170,6 +171,10 @@ pub enum Message {
     DismissNotice,
     Spin,
     Published,
+    /// The window's close button.
+    CloseRequested(window::Id),
+    SetBackground(bool),
+    BackgroundSet(bool, Result<(), String>),
 }
 
 pub struct App {
@@ -178,6 +183,9 @@ pub struct App {
     tools: Tools,
     lang: Lang,
     tab: Tab,
+    /// Whether Kōon Hub runs in the tray: it then stays there when the
+    /// window is closed.
+    background: bool,
     next_job_id: u64,
     job: Option<Job>,
     /// Jobs to run after the current one.
@@ -250,6 +258,7 @@ impl App {
             tools,
             lang,
             tab: Tab::Maintenance,
+            background: background::autostart::enabled(),
             next_job_id: 0,
             job: None,
             queue: VecDeque::new(),
@@ -312,6 +321,7 @@ impl App {
             subs.push(iced::time::every(SPINNER_INTERVAL).map(|_| Message::Spin));
         }
         subs.push(koon_ui::accent_subscription().map(Message::Accent));
+        subs.push(window::close_requests().map(Message::CloseRequested));
         Subscription::batch(subs)
     }
 
@@ -438,6 +448,43 @@ impl App {
                     ])
                 })
             }
+            Message::CloseRequested(id) => {
+                if !self.background {
+                    return window::close(id);
+                }
+                // A running update needs this process: keep the window out
+                // of the way instead.
+                if self.job.is_some() {
+                    return window::minimize(id, true);
+                }
+                if let Err(err) = background::ensure_running() {
+                    tracing::warn!("cannot start the background service: {err}");
+                }
+                window::close(id)
+            }
+            Message::SetBackground(on) => Task::perform(
+                async move {
+                    let saved = background::autostart::set_enabled(on).await;
+                    if saved.is_ok() && !on {
+                        background::stop().await;
+                    }
+                    saved
+                },
+                move |result| Message::BackgroundSet(on, result),
+            ),
+            Message::BackgroundSet(on, result) => match result {
+                Ok(()) => {
+                    self.background = on;
+                    if on && let Err(err) = background::ensure_running() {
+                        self.notice = Some((BadgeKind::Err, err));
+                    }
+                    Task::none()
+                }
+                Err(err) => {
+                    self.notice = Some((BadgeKind::Err, err));
+                    Task::none()
+                }
+            },
             Message::CheckUpdates => {
                 if self.checking {
                     return Task::none();

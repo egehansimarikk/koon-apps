@@ -166,6 +166,24 @@
       "wireless_mice_keyboards_and_headphones": "Беспроводные мыши, клавиатуры и наушники могут не подключаться, пока служба не будет перезапущена.",
       "working": "Выполняется…"
     },
+    "background": {
+      "autostart_description": "Держит Kōon Hub в системном трее и проверяет обновления каждые 4 часа",
+      "autostart_title": "Работать в фоне",
+      "check_failed": "Не удалось проверить обновления.",
+      "flatpak_updates": {
+        "one": "{count} обновление Flatpak",
+        "few": "{count} обновления Flatpak",
+        "many": "{count} обновлений Flatpak"
+      },
+      "notify_open": "Открыть Kōon Hub",
+      "os_update": "Доступен новый образ системы",
+      "tray_check": "Проверить обновления",
+      "tray_open": "Открыть Kōon Hub",
+      "tray_quit": "Выйти",
+      "up_to_date_body": "Обновлений системы и Flatpak нет.",
+      "up_to_date_title": "Всё актуально",
+      "updates_title": "Доступны обновления"
+    },
     "launchers": {
       "app_size": "Приложение: {size}",
       "data_size": "Данные: {size}",

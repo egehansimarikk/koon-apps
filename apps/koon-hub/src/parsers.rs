@@ -186,6 +186,18 @@ pub fn parse_upgrade_check(output: &str) -> Option<bool> {
     }
 }
 
+/// Identifies the update `rpm-ostree upgrade --check` offers: its `Version`
+/// and `Digest`/`Commit` lines, so the same update is recognised again later.
+pub fn upgrade_fingerprint(output: &str) -> Option<String> {
+    let (_, available) = output.split_once("AvailableUpdate:")?;
+    let lines: Vec<&str> = available
+        .lines()
+        .map(str::trim)
+        .filter(|l| ["Version:", "Digest:", "Commit:"].iter().any(|key| l.starts_with(key)))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(" "))
+}
+
 /// Parses `flatpak remote-ls --updates --columns=application` into app IDs.
 pub fn parse_flatpak_updates(output: &str) -> Vec<String> {
     let mut ids: Vec<String> = output
@@ -393,6 +405,11 @@ AvailableUpdate:
          Digest: sha256:aaaa
 ";
         assert_eq!(parse_upgrade_check(available), Some(true));
+        assert_eq!(
+            upgrade_fingerprint(available).as_deref(),
+            Some("Version: 42.20261203.0 (2026-12-03T04:00:00Z) Digest: sha256:aaaa")
+        );
+        assert_eq!(upgrade_fingerprint("No updates available.\n"), None);
         assert_eq!(parse_upgrade_check("Pulling manifest...\nNo updates available.\n"), Some(false));
         assert_eq!(parse_upgrade_check("error: something"), None);
     }

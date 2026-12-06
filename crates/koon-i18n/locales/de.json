@@ -166,6 +166,23 @@
       "wireless_mice_keyboards_and_headphones": "Kabellose Mäuse, Tastaturen und Kopfhörer verbinden sich eventuell erst nach einem Neustart des Dienstes.",
       "working": "In Arbeit…"
     },
+    "background": {
+      "autostart_description": "Hält Kōon Hub im Systemtray und sucht alle 4 Stunden nach Updates",
+      "autostart_title": "Im Hintergrund ausführen",
+      "check_failed": "Die Suche nach Updates ist fehlgeschlagen.",
+      "flatpak_updates": {
+        "one": "{count} Flatpak-Update",
+        "other": "{count} Flatpak-Updates"
+      },
+      "notify_open": "Kōon Hub öffnen",
+      "os_update": "Ein neues Systemabbild ist verfügbar",
+      "tray_check": "Nach Updates suchen",
+      "tray_open": "Kōon Hub öffnen",
+      "tray_quit": "Beenden",
+      "up_to_date_body": "Es warten keine System- oder Flatpak-Updates.",
+      "up_to_date_title": "Alles ist aktuell",
+      "updates_title": "Updates verfügbar"
+    },
     "launchers": {
       "app_size": "App: {size}",
       "data_size": "Daten: {size}",
