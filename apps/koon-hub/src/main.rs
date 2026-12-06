@@ -12,6 +12,7 @@
 
 mod alert;
 mod app;
+mod archive;
 mod backend;
 mod background;
 mod bootc;

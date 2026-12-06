@@ -166,6 +166,27 @@
       "wireless_mice_keyboards_and_headphones": "再起動するまで、ワイヤレスのマウス、キーボード、ヘッドホンが接続できない可能性があります。",
       "working": "処理中…"
     },
+    "archive": {
+      "bad_archive": "使用できる .tar.gz、.tgz、.tar.xz、.tar.zst アーカイブではありません。",
+      "bad_name": "文字または数字を1つ以上含む名前を入力してください。",
+      "badge_count": "{count} 件インストール済み",
+      "bin_conflict": "~/.local/bin に同じ名前の別のプログラムがあります。別の名前を選んでください。",
+      "choose": "アーカイブを選択…",
+      "file_filter": "アーカイブ (.tar.gz, .tgz, .tar.xz, .tar.zst)",
+      "hint": "tarball で配布されているアプリをインストールします。~/.local/share/koon-apps-installed に展開され、root 権限は不要で、システムアップデートの影響を受けません。",
+      "install": "インストール",
+      "install_done": "{name} をインストールしました。アプリメニューから起動できます。",
+      "name_label": "アプリ名",
+      "name_placeholder": "アプリ名",
+      "no_executable": "アーカイブの最上位フォルダーおよび bin フォルダーに起動できるプログラムが見つかりませんでした。",
+      "no_tar": "tar がインストールされていません。",
+      "none": "アーカイブからインストールしたアプリはまだありません。",
+      "none_badge": "なし",
+      "pick_title": "アプリのアーカイブを選択",
+      "remove": "削除",
+      "remove_done": "{name} を削除しました。",
+      "title": "アーカイブからインストール (.tar.gz)"
+    },
     "background": {
       "autostart_description": "Kōon Hub をシステムトレイに常駐させ、4 時間ごとに更新を確認します",
       "autostart_title": "バックグラウンドで実行",
