@@ -2,6 +2,7 @@
 //! The "System & Maintenance" tab is drawn by [`maintenance`], the game
 //! launcher cards by [`games`].
 
+mod archives;
 mod games;
 mod maintenance;
 
@@ -19,6 +20,7 @@ use koon_ui::{
 };
 
 use crate::alert::{self, Failure, Payload, app::PKEXEC_DISMISSED};
+use crate::archive;
 use crate::backend::{
     self, CmdEvent, CommandSpec, Component, GamingStatus, Install, KOON_JUSTFILE, Tools, UpdateCheck,
 };
@@ -176,6 +178,18 @@ pub enum Message {
         removed: bool,
         result: Result<certs::Report, String>,
     },
+    ArchivesLoaded(Vec<archive::Installed>),
+    PickArchive,
+    /// `None` when the file picker was closed.
+    ArchivePicked(Option<std::path::PathBuf>),
+    ArchiveNameChanged(String),
+    CancelArchive,
+    InstallArchive,
+    RemoveArchiveApp(String),
+    ArchiveDone {
+        removed: bool,
+        result: Result<Option<archive::Installed>, String>,
+    },
     Reboot,
     RebootRequested(Result<(), String>),
     DismissNotice,
@@ -250,6 +264,14 @@ pub struct App {
     certs: Option<Vec<Anchor>>,
     certs_busy: bool,
     certs_error: Option<String>,
+
+    // Apps installed from an archive
+    /// `None` while listing.
+    archive_apps: Option<Vec<archive::Installed>>,
+    /// The archive chosen and the display name being edited, before installing.
+    archive_pending: Option<(std::path::PathBuf, String)>,
+    archive_busy: bool,
+    archive_error: Option<String>,
 }
 
 impl App {
@@ -310,6 +332,10 @@ impl App {
             certs: None,
             certs_busy: false,
             certs_error: None,
+            archive_apps: None,
+            archive_pending: None,
+            archive_busy: false,
+            archive_error: None,
         };
 
         let boot = Task::batch([
@@ -322,6 +348,7 @@ impl App {
             Task::perform(backend::gaming_status(tools), Message::GamingLoaded),
             Task::perform(widevine::installed_version(cdm_root()), Message::WidevineLoaded),
             Task::perform(certs::list(), Message::CertsLoaded),
+            Task::perform(archive::list(), Message::ArchivesLoaded),
         ]);
         (app, boot)
     }
@@ -342,6 +369,7 @@ impl App {
             || self.gaming_busy.is_some()
             || self.widevine_busy
             || self.certs_busy
+            || self.archive_busy
         {
             subs.push(iced::time::every(SPINNER_INTERVAL).map(|_| Message::Spin));
         }
@@ -756,6 +784,95 @@ impl App {
                 }
                 Task::perform(certs::list(), Message::CertsLoaded)
             }
+            Message::ArchivesLoaded(list) => {
+                self.archive_apps = Some(list);
+                Task::none()
+            }
+            Message::PickArchive => {
+                if self.archive_busy {
+                    return Task::none();
+                }
+                let (title, filter) =
+                    (self.lang.t("hub.archive.pick_title"), self.lang.t("hub.archive.file_filter"));
+                Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .set_title(title)
+                            .add_filter(filter, &archive::PICKER_EXTENSIONS)
+                            .pick_file()
+                            .await
+                            .map(|f| f.path().to_path_buf())
+                    },
+                    Message::ArchivePicked,
+                )
+            }
+            Message::ArchivePicked(None) => Task::none(),
+            Message::ArchivePicked(Some(path)) => {
+                self.archive_error = None;
+                if archive::is_supported(&path) {
+                    let name = archive::default_name(&path);
+                    self.archive_pending = Some((path, name));
+                } else {
+                    self.archive_error = Some(self.archive_error_text("bad_archive"));
+                }
+                Task::none()
+            }
+            Message::ArchiveNameChanged(name) => {
+                if let Some((_, current)) = &mut self.archive_pending {
+                    *current = name;
+                }
+                Task::none()
+            }
+            Message::CancelArchive => {
+                self.archive_pending = None;
+                Task::none()
+            }
+            Message::InstallArchive => {
+                if self.archive_busy {
+                    return Task::none();
+                }
+                let Some((path, name)) = self.archive_pending.take() else { return Task::none() };
+                self.archive_busy = true;
+                self.archive_error = None;
+                Task::perform(archive::install(path, name), |result| Message::ArchiveDone {
+                    removed: false,
+                    result: result.map(Some),
+                })
+            }
+            Message::RemoveArchiveApp(slug) => {
+                if self.archive_busy {
+                    return Task::none();
+                }
+                self.archive_busy = true;
+                self.archive_error = None;
+                let name = self
+                    .archive_apps
+                    .iter()
+                    .flatten()
+                    .find(|a| a.slug == slug)
+                    .map_or_else(|| slug.clone(), |a| a.name.clone());
+                let app = archive::Installed { slug: slug.clone(), name };
+                Task::perform(archive::remove(slug), move |result| Message::ArchiveDone {
+                    removed: true,
+                    result: result.map(|()| Some(app)),
+                })
+            }
+            Message::ArchiveDone { removed, result } => {
+                self.archive_busy = false;
+                match result {
+                    Ok(app) => {
+                        let key =
+                            if removed { "hub.archive.remove_done" } else { "hub.archive.install_done" };
+                        let name = app.as_ref().map_or("", |a| a.name.as_str());
+                        self.notice = Some((BadgeKind::Ok, self.lang.tf(key, &[("name", name)])));
+                    }
+                    Err(err) => {
+                        tracing::warn!("Archive installer: {err}");
+                        self.archive_error = Some(self.archive_error_text(&err));
+                    }
+                }
+                Task::perform(archive::list(), Message::ArchivesLoaded)
+            }
             Message::Reboot => Task::perform(backend::reboot(), Message::RebootRequested),
             Message::RebootRequested(result) => {
                 if let Err(err) = result {
@@ -941,7 +1058,8 @@ impl App {
                 .push(self.launchers_card())
                 .push(self.gaming_card())
                 .push(self.widevine_card())
-                .push(self.certs_card()),
+                .push(self.certs_card())
+                .push(self.archive_card()),
         };
 
         let base = scrollable(container(page).padding(spacing::XL).width(Length::Fill))
@@ -1178,6 +1296,21 @@ impl App {
         let key = match err {
             "invalid" => Some("hub.certs.invalid"),
             "no_openssl" => Some("hub.certs.no_openssl"),
+            _ => None,
+        };
+        match key {
+            Some(key) => self.lang.t(key).to_owned(),
+            None => format!("{} {err}", self.lang.t("hub.main.failed_prefix")),
+        }
+    }
+
+    fn archive_error_text(&self, err: &str) -> String {
+        let key = match err.split(':').next().unwrap_or_default() {
+            "no_tar" => Some("hub.archive.no_tar"),
+            "bad_name" => Some("hub.archive.bad_name"),
+            "bad_archive" => Some("hub.archive.bad_archive"),
+            "no_executable" => Some("hub.archive.no_executable"),
+            "bin_conflict" => Some("hub.archive.bin_conflict"),
             _ => None,
         };
         match key {

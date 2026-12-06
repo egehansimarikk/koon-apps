@@ -166,6 +166,27 @@
       "wireless_mice_keyboards_and_headphones": "Hizmet yeniden başlatılana kadar kablosuz fare, klavye ve kulaklıklar bağlanmayabilir.",
       "working": "Çalışıyor…"
     },
+    "archive": {
+      "bad_archive": "Bu, kullanılabilir bir .tar.gz, .tgz, .tar.xz veya .tar.zst arşivi değil.",
+      "bad_name": "En az bir harf veya rakam içeren bir ad girin.",
+      "badge_count": "{count} kurulu",
+      "bin_conflict": "~/.local/bin içinde bu adla başka bir program zaten var. Başka bir ad seçin.",
+      "choose": "Arşiv seç…",
+      "file_filter": "Arşivler (.tar.gz, .tgz, .tar.xz, .tar.zst)",
+      "hint": "Tarball olarak dağıtılan bir uygulamayı kurun. ~/.local/share/koon-apps-installed içine açılır, yönetici izni gerekmez ve sistem güncellemelerinden etkilenmez.",
+      "install": "Kur",
+      "install_done": "{name} kuruldu. Uygulama menüsünde bulabilirsiniz.",
+      "name_label": "Uygulama adı",
+      "name_placeholder": "Uygulama adı",
+      "no_executable": "Arşivin üst klasöründe veya bin klasöründe başlatılacak bir program bulunamadı.",
+      "no_tar": "tar programı kurulu değil.",
+      "none": "Henüz arşivden kurulmuş uygulama yok.",
+      "none_badge": "Yok",
+      "pick_title": "Bir uygulama arşivi seçin",
+      "remove": "Kaldır",
+      "remove_done": "{name} kaldırıldı.",
+      "title": "Arşivden Kur (.tar.gz)"
+    },
     "background": {
       "autostart_description": "Kōon Hub'ı sistem tepsisinde tutar ve güncellemeleri 4 saatte bir denetler",
       "autostart_title": "Arka planda çalış",

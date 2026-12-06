@@ -166,6 +166,27 @@
       "wireless_mice_keyboards_and_headphones": "Kabellose Mäuse, Tastaturen und Kopfhörer verbinden sich eventuell erst nach einem Neustart des Dienstes.",
       "working": "In Arbeit…"
     },
+    "archive": {
+      "bad_archive": "Das ist kein verwendbares Archiv (.tar.gz, .tgz, .tar.xz oder .tar.zst).",
+      "bad_name": "Geben Sie einen Namen mit mindestens einem Buchstaben oder einer Ziffer ein.",
+      "badge_count": "{count} installiert",
+      "bin_conflict": "In ~/.local/bin gibt es bereits ein anderes Programm mit diesem Namen. Wählen Sie einen anderen Namen.",
+      "choose": "Archiv auswählen…",
+      "file_filter": "Archive (.tar.gz, .tgz, .tar.xz, .tar.zst)",
+      "hint": "Installiert eine App, die als Tarball geliefert wird. Sie wird nach ~/.local/share/koon-apps-installed entpackt, braucht kein Root und übersteht Systemupdates.",
+      "install": "Installieren",
+      "install_done": "{name} ist installiert. Sie finden es im Anwendungsmenü.",
+      "name_label": "App-Name",
+      "name_placeholder": "App-Name",
+      "no_executable": "Im obersten Ordner des Archivs oder in dessen bin-Ordner wurde kein startbares Programm gefunden.",
+      "no_tar": "Das Programm tar ist nicht installiert.",
+      "none": "Noch keine Apps aus Archiven installiert.",
+      "none_badge": "Keine",
+      "pick_title": "Anwendungsarchiv auswählen",
+      "remove": "Entfernen",
+      "remove_done": "{name} wurde entfernt.",
+      "title": "Aus Archiv installieren (.tar.gz)"
+    },
     "background": {
       "autostart_description": "Hält Kōon Hub im Systemtray und sucht alle 4 Stunden nach Updates",
       "autostart_title": "Im Hintergrund ausführen",
