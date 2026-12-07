@@ -10,9 +10,14 @@
 //!    best-scoring ELF binary / script in the root or `bin/`; it gets `chmod +x`.
 //! 3. The best icon (an `.svg`, else the largest `.png`) is picked; without
 //!    one the generic `application-x-executable` theme icon is used.
-//! 4. `~/.local/bin/<slug>` links to the executable and
-//!    `~/.local/share/applications/koon-local-<slug>.desktop` launches it;
-//!    `update-desktop-database` refreshes the menu.
+//! 4. `~/.local/bin/<slug>` links to the executable. The icon is copied, under
+//!    its own name, into `~/.local/share/icons/hicolor/`.
+//! 5. `~/.local/share/applications/koon-local-<slug>.desktop` launches the link:
+//!    a copy of the bundled `.desktop` file when there is one, else a generated
+//!    entry.
+//! 6. The copied files are recorded in `koon-apps-installed/<slug>.files`, so
+//!    removing the app deletes them; `update-desktop-database` and
+//!    `kbuildsycoca6` refresh the menu.
 //!
 //! Errors that the UI translates are plain codes: `no_tar`, `bad_name`,
 //! `bad_archive`, `no_executable`, `bin_conflict`.
@@ -46,6 +51,8 @@ pub struct Paths {
     pub bin: PathBuf,
     /// `~/.local/share/applications`
     pub applications: PathBuf,
+    /// `~/.local/share/icons/hicolor`
+    pub icons: PathBuf,
 }
 
 impl Paths {
@@ -55,6 +62,7 @@ impl Paths {
             root: data.join("koon-apps-installed"),
             bin: koon_sys::home_dir().join(".local/bin"),
             applications: data.join("applications"),
+            icons: data.join("icons/hicolor"),
         }
     }
 
@@ -66,6 +74,17 @@ impl Paths {
     }
     fn desktop(&self, slug: &str) -> PathBuf {
         self.applications.join(format!("{DESKTOP_PREFIX}{slug}.desktop"))
+    }
+    /// The install record. Kept beside the app folder, not inside it, so an
+    /// archive cannot ship its own.
+    fn record(&self, slug: &str) -> PathBuf {
+        self.root.join(format!("{slug}.files"))
+    }
+    fn svg_icons(&self) -> PathBuf {
+        self.icons.join("scalable/apps")
+    }
+    fn png_icons(&self) -> PathBuf {
+        self.icons.join("256x256/apps")
     }
 }
 
@@ -151,6 +170,8 @@ pub struct Detected {
     pub exec: PathBuf,
     /// The bundled `.desktop` file's `Icon=`, a hint for [`find_icon`].
     pub icon_hint: Option<String>,
+    /// The bundled `.desktop` file that named `exec`.
+    pub desktop: Option<PathBuf>,
 }
 
 fn find_files(dir: &Path, depth: usize, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
@@ -168,14 +189,36 @@ fn find_files(dir: &Path, depth: usize, keep: &dyn Fn(&Path) -> bool, out: &mut 
     }
 }
 
+/// The first (possibly quoted) word of `line` and what follows it.
+fn split_word(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    let (word, rest) = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?,
+        None => line.split_once(' ').unwrap_or((line, "")),
+    };
+    Some((word, rest.trim_start()))
+}
+
+/// An `Exec=` value as (`env VAR=x` prefix, program, arguments).
+fn split_exec(value: &str) -> Option<(String, String, &str)> {
+    let (mut word, mut rest) = split_word(value)?;
+    let mut prefix = String::new();
+    if Path::new(word).file_name().is_some_and(|n| n == "env") {
+        prefix.push_str("env ");
+        (word, rest) = split_word(rest)?;
+        while word.contains('=') {
+            prefix.push_str(word);
+            prefix.push(' ');
+            (word, rest) = split_word(rest)?;
+        }
+    }
+    let name = Path::new(word).file_name()?.to_str()?.to_owned();
+    Some((prefix, name, rest))
+}
+
 /// The first word of a `.desktop` `Exec=` line, unquoted, without field codes.
 fn exec_program(line: &str) -> Option<String> {
-    let line = line.trim();
-    let (program, _) = if let Some(rest) = line.strip_prefix('"') {
-        rest.split_once('"')?
-    } else {
-        line.split_once(' ').unwrap_or((line, ""))
-    };
+    let (program, _) = split_word(line)?;
     let program = program.replace("\\\\", "\\");
     (!program.is_empty() && !program.starts_with('%')).then_some(program)
 }
@@ -208,14 +251,23 @@ fn resolve_in(dir: &Path, program: &str) -> Option<PathBuf> {
     })
 }
 
-fn from_desktop_file(dir: &Path) -> Option<Detected> {
+/// The bundled `.desktop` files, those shown in menus first.
+fn desktop_files(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    find_files(dir, 3, &|p| p.extension().is_some_and(|e| e == "desktop"), &mut found);
-    found.iter().find_map(|file| {
+    find_files(dir, MAX_DEPTH, &|p| p.extension().is_some_and(|e| e == "desktop"), &mut found);
+    found.sort_by_cached_key(|p| {
+        let text = fs::read_to_string(p).unwrap_or_default();
+        desktop_value(&text, "NoDisplay") == Some("true")
+    });
+    found
+}
+
+fn from_desktop_file(dir: &Path) -> Option<Detected> {
+    desktop_files(dir).iter().find_map(|file| {
         let text = fs::read_to_string(file).ok()?;
         let exec = resolve_in(dir, &exec_program(desktop_value(&text, "Exec")?)?)?;
         let icon_hint = desktop_value(&text, "Icon").map(str::to_owned).filter(|i| !i.is_empty());
-        Some(Detected { exec, icon_hint })
+        Some(Detected { exec, icon_hint, desktop: Some(file.clone()) })
     })
 }
 
@@ -236,7 +288,7 @@ fn from_scoring(dir: &Path, slug: &str) -> Option<Detected> {
             }
         }
     }
-    best.map(|(_, exec)| Detected { exec, icon_hint: None })
+    best.map(|(_, exec)| Detected { exec, icon_hint: None, desktop: None })
 }
 
 /// The program to start: a bundled `.desktop` file first, then the best
@@ -327,10 +379,134 @@ pub fn desktop_entry(name: &str, exec: &Path, workdir: &Path, icon: &str) -> Str
     )
 }
 
+/// A bundled `.desktop` file made to launch `exec`: `Name`, `Exec`, `Path`
+/// and `Icon` are ours, and keys that would bypass `Exec` or hide the entry
+/// are dropped. `None` without a `[Desktop Entry]` group.
+fn adapt_desktop_entry(
+    text: &str,
+    name: &str,
+    exec: &Path,
+    workdir: &Path,
+    icon: &str,
+    window_class: &str,
+) -> Option<String> {
+    const OURS: [&str; 10] = [
+        "Name",
+        "Exec",
+        "TryExec",
+        "Path",
+        "Icon",
+        "DBusActivatable",
+        "Hidden",
+        "NoDisplay",
+        "OnlyShowIn",
+        "X-Koon-Archive-Install",
+    ];
+    let program = desktop_value(text, "Exec").and_then(split_exec);
+    let main_program = program.as_ref().map(|(_, p, _)| p.as_str());
+    let quoted = exec_quote(&exec.display().to_string());
+    let launch = |prefix: &str, args: &str| format!("Exec={prefix}{quoted} {args}").trim_end().to_owned();
+
+    let mut out = Vec::new();
+    let (mut in_entry, mut seen_entry) = (false, false);
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            out.push(line.to_owned());
+            if in_entry {
+                seen_entry = true;
+                let (prefix, args) = program.as_ref().map_or(("", ""), |(p, _, a)| (p, a));
+                out.push(format!("Name={}", one_line(name)));
+                out.push(launch(prefix, args));
+                out.push(format!("Path={}", one_line(&workdir.display().to_string())));
+                out.push(format!("Icon={}", one_line(icon)));
+                out.push("X-Koon-Archive-Install=true".to_owned());
+                if desktop_value(text, "Type").is_none() {
+                    out.push("Type=Application".to_owned());
+                }
+                // Our file name differs from the bundled one, which the window may be matched by.
+                if desktop_value(text, "StartupWMClass").is_none() {
+                    out.push(format!("StartupWMClass={}", one_line(window_class)));
+                }
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            out.push(line.to_owned());
+            continue;
+        };
+        let key = key.trim_end();
+        if in_entry {
+            let base = key.split('[').next().unwrap_or(key);
+            if !OURS.contains(&base) {
+                out.push(line.to_owned());
+            }
+        } else if key == "Exec" {
+            // Desktop actions: redirect those that start the same program.
+            match split_exec(value) {
+                Some((prefix, p, args)) if Some(p.as_str()) == main_program => {
+                    out.push(launch(&prefix, args));
+                }
+                _ => out.push(line.to_owned()),
+            }
+        } else {
+            out.push(line.to_owned());
+        }
+    }
+    seen_entry.then(|| out.join("\n") + "\n")
+}
+
 fn refresh_desktop_database(applications: &Path) {
     if koon_sys::which("update-desktop-database").is_some() {
         let _ = Command::new("update-desktop-database").arg(applications).output();
     }
+    // KDE Plasma keeps its own menu cache.
+    if koon_sys::which("kbuildsycoca6").is_some() {
+        let _ = Command::new("kbuildsycoca6").output();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Install record
+// ---------------------------------------------------------------------------
+
+/// The files recorded for `slug`. Only direct children of the folders this
+/// installer writes to are returned, so a damaged record deletes nothing else.
+fn recorded_files(paths: &Paths, slug: &str) -> Vec<PathBuf> {
+    let allowed = [paths.applications.clone(), paths.svg_icons(), paths.png_icons()];
+    fs::read_to_string(paths.record(slug))
+        .unwrap_or_default()
+        .lines()
+        .map(PathBuf::from)
+        .filter(|p| p.file_name().is_some() && p.parent().is_some_and(|d| allowed.iter().any(|a| a == d)))
+        .collect()
+}
+
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// Deletes the recorded files, then the record itself.
+fn remove_recorded(paths: &Paths, slug: &str) -> Result<(), String> {
+    for file in recorded_files(paths, slug) {
+        remove_if_present(&file)?;
+    }
+    remove_if_present(&paths.record(slug))
+}
+
+/// Where `icon` goes in the user's hicolor theme. `None` if a file we did not
+/// record already has that name: it belongs to someone else.
+fn icon_target(paths: &Paths, icon: &Path) -> Option<PathBuf> {
+    let name = icon.file_name()?.to_str()?;
+    if name.chars().any(char::is_control) {
+        return None;
+    }
+    let svg = icon.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    let target = if svg { paths.svg_icons() } else { paths.png_icons() }.join(name);
+    fs::symlink_metadata(&target).is_err().then_some(target)
 }
 
 // ---------------------------------------------------------------------------
@@ -403,21 +579,47 @@ fn install_blocking(paths: &Paths, archive: &Path, name: &str) -> Result<Install
     Ok(Installed { slug, name })
 }
 
-/// Entrypoint, icon, `~/.local/bin` link and `.desktop` file for `dir`.
+/// `~/.local/bin` link, icon, `.desktop` file and install record for `dir`.
 fn register(paths: &Paths, slug: &str, name: &str, dir: &Path) -> Result<(), String> {
     let detected = detect_entrypoint(dir, slug).ok_or("no_executable")?;
     make_executable(&detected.exec).map_err(|e| e.to_string())?;
-    let icon = find_icon(dir, slug, detected.icon_hint.as_deref())
-        .map_or_else(|| GENERIC_ICON.to_owned(), |p| p.display().to_string());
 
     fs::create_dir_all(&paths.bin).map_err(|e| e.to_string())?;
     let link = paths.link(slug);
     let _ = fs::remove_file(&link);
     symlink(&detected.exec, &link).map_err(|e| e.to_string())?;
 
+    // Reinstalling: drop what the previous version copied.
+    remove_recorded(paths, slug)?;
+    let desktop = paths.desktop(slug);
+    let source_icon = find_icon(dir, slug, detected.icon_hint.as_deref());
+    let target_icon = source_icon.as_deref().and_then(|i| icon_target(paths, i));
+
+    // Recorded before copying, so a half-finished install can still be removed.
+    let record: String =
+        std::iter::once(&desktop).chain(&target_icon).map(|p| format!("{}\n", p.display())).collect();
+    fs::write(paths.record(slug), record).map_err(|e| e.to_string())?;
+
+    if let (Some(from), Some(to)) = (&source_icon, &target_icon) {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::copy(from, to).map_err(|e| e.to_string())?;
+    }
+    // An absolute path works whatever the icon is called and needs no icon cache.
+    let icon =
+        target_icon.or(source_icon).map_or_else(|| GENERIC_ICON.to_owned(), |p| p.display().to_string());
+
+    let bundled = detected.desktop.into_iter().chain(desktop_files(dir)).find_map(|file| {
+        let text = fs::read_to_string(&file).ok()?;
+        let class = file.file_stem()?.to_str()?;
+        adapt_desktop_entry(&text, name, &link, dir, &icon, class)
+    });
+    let entry = bundled.unwrap_or_else(|| desktop_entry(name, &link, dir, &icon));
     fs::create_dir_all(&paths.applications).map_err(|e| e.to_string())?;
-    let entry = desktop_entry(name, &link, dir, &icon);
-    fs::write(paths.desktop(slug), entry).map_err(|e| e.to_string())?;
+    // Never write through a symlink left at the target.
+    remove_if_present(&desktop)?;
+    fs::write(&desktop, entry).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -460,11 +662,9 @@ pub fn remove_in(paths: &Paths, slug: &str) -> Result<(), String> {
     if fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink()) {
         fs::remove_file(&link).map_err(|e| e.to_string())?;
     }
-    match fs::remove_file(paths.desktop(slug)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
-    }
+    remove_recorded(paths, slug)?;
+    // Installs made before the record existed only have this.
+    remove_if_present(&paths.desktop(slug))?;
     refresh_desktop_database(&paths.applications);
     Ok(())
 }
@@ -490,6 +690,7 @@ mod tests {
                 root: self.0.join("share/koon-apps-installed"),
                 bin: self.0.join("bin"),
                 applications: self.0.join("share/applications"),
+                icons: self.0.join("share/icons/hicolor"),
             }
         }
     }
@@ -640,7 +841,13 @@ mod tests {
         assert_ne!(fs::metadata(&exec).unwrap().permissions().mode() & 0o111, 0);
         assert_eq!(fs::read_link(paths.link("cool-app")).unwrap(), exec);
         let entry = fs::read_to_string(paths.desktop("cool-app")).unwrap();
-        assert!(entry.contains("coolapp.png"), "{entry}");
+        let icon = paths.png_icons().join("coolapp.png");
+        assert!(icon.is_file());
+        assert!(entry.contains(&format!("Icon={}\n", icon.display())), "{entry}");
+        assert_eq!(recorded_files(&paths, "cool-app"), vec![paths.desktop("cool-app"), icon.clone()]);
+        // Reinstalling replaces our own icon instead of treating it as foreign.
+        install_blocking(&paths, &tarball, "Cool App").unwrap();
+        assert_eq!(recorded_files(&paths, "cool-app"), vec![paths.desktop("cool-app"), icon.clone()]);
         assert_eq!(list_in(&paths), vec![app]);
         assert!(!paths.root.join(".staging-cool-app").exists());
 
@@ -648,7 +855,59 @@ mod tests {
         assert!(!paths.app_dir("cool-app").exists());
         assert!(fs::symlink_metadata(paths.link("cool-app")).is_err());
         assert!(!paths.desktop("cool-app").exists());
+        assert!(!icon.exists());
+        assert!(!paths.record("cool-app").exists());
         assert!(list_in(&paths).is_empty());
+    }
+
+    #[test]
+    fn bundled_desktop_file_is_copied_and_redirected() {
+        let tmp = Tmp::new("bundled");
+        let paths = tmp.paths();
+        let dir = paths.app_dir("my-app");
+        write(&dir.join("real"), b"\x7fELF....");
+        write(&dir.join("shiny.svg"), b"<svg/>");
+        write(
+            &dir.join("org.x.Shiny.desktop"),
+            b"[Desktop Entry]\nType=Application\nName=Shiny\nName[tr]=Parlak\nExec=env A=1 real --x %U\n\
+              TryExec=real\nDBusActivatable=true\nIcon=shiny\nMimeType=text/plain;\n\n\
+              [Desktop Action new]\nName=New\nExec=/opt/x/real --new\n",
+        );
+        register(&paths, "my-app", "My App", &dir).unwrap();
+
+        let entry = fs::read_to_string(paths.desktop("my-app")).unwrap();
+        let link = paths.link("my-app").display().to_string();
+        assert!(entry.contains(&format!("Exec=env A=1 \"{link}\" --x %U\n")), "{entry}");
+        assert!(entry.contains(&format!("Exec=\"{link}\" --new\n")), "{entry}");
+        assert!(entry.contains("MimeType=text/plain;\n"));
+        assert!(entry.contains("StartupWMClass=org.x.Shiny\n"));
+        assert!(entry.contains("Name=My App\n") && entry.contains("Name=New\n"));
+        for gone in ["Name[tr]", "TryExec", "DBusActivatable"] {
+            assert!(!entry.contains(gone), "{gone}");
+        }
+        assert!(paths.svg_icons().join("shiny.svg").is_file());
+        assert_eq!(list_in(&paths), vec![Installed { slug: "my-app".into(), name: "My App".into() }]);
+    }
+
+    #[test]
+    fn removal_spares_files_it_did_not_create() {
+        let tmp = Tmp::new("spare");
+        let paths = tmp.paths();
+        let theirs = paths.png_icons().join("coolapp.png");
+        write(&theirs, b"someone else's");
+        let dir = paths.app_dir("coolapp");
+        write(&dir.join("coolapp"), b"\x7fELF....");
+        write(&dir.join("coolapp.png"), &png(32, 32));
+        register(&paths, "coolapp", "Coolapp", &dir).unwrap();
+        assert_eq!(fs::read(&theirs).unwrap(), b"someone else's");
+
+        // A tampered record cannot reach outside our folders.
+        let outside = tmp.0.join("outside");
+        write(&outside, b"keep");
+        let record = format!("{}\n{}\n", outside.display(), paths.png_icons().join("..").display());
+        fs::write(paths.record("coolapp"), record).unwrap();
+        remove_in(&paths, "coolapp").unwrap();
+        assert!(outside.is_file() && theirs.is_file());
     }
 
     #[test]

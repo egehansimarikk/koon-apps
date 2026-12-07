@@ -2019,7 +2019,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "koon-audio"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures",
  "iced",
@@ -2052,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "koon-capture"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "iced",
@@ -2068,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "koon-clip"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures",
  "iced",
@@ -2085,11 +2085,11 @@ dependencies = [
 
 [[package]]
 name = "koon-dist"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "koon-hub"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "flate2",
  "futures",
@@ -2112,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "koon-i18n"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde_json",
  "tracing",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "koon-ipc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures",
  "serde",
@@ -2133,7 +2133,7 @@ dependencies = [
 
 [[package]]
 name = "koon-perf"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "iced",
  "koon-ipc",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "koon-sys"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -2159,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "koon-ui"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures",
  "iced",
@@ -2171,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "koon-wall"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures",
  "iced",
