@@ -167,25 +167,25 @@
       "working": "En cours…"
     },
     "archive": {
-      "bad_archive": "Ce n'est pas une archive .tar.gz, .tgz, .tar.xz ou .tar.zst utilisable.",
+      "bad_archive": "Ce n'est pas un fichier .tar.gz, .tgz, .tar.xz, .tar.zst ou .AppImage utilisable.",
       "bad_name": "Saisissez un nom contenant au moins une lettre ou un chiffre.",
       "badge_count": "{count} installée(s)",
       "bin_conflict": "Un autre programme portant ce nom existe déjà dans ~/.local/bin. Choisissez un autre nom.",
-      "choose": "Choisir une archive…",
-      "file_filter": "Archives (.tar.gz, .tgz, .tar.xz, .tar.zst)",
-      "hint": "Installe une application livrée sous forme de tarball. Elle est décompressée dans ~/.local/share/koon-apps-installed, ne demande pas de droits root et survit aux mises à jour du système.",
+      "choose": "Choisir un fichier…",
+      "file_filter": "Archives et AppImages (.tar.gz, .tgz, .tar.xz, .tar.zst, .AppImage)",
+      "hint": "Installe une application livrée sous forme de tarball (.tar.gz) ou d'.AppImage. Elle est décompressée dans ~/.local/share/koon-apps-installed, ne demande pas de droits root et survit aux mises à jour du système. N'installez que des fichiers de confiance.",
       "install": "Installer",
       "install_done": "{name} est installée. Vous la trouverez dans le menu des applications.",
       "name_label": "Nom de l'application",
       "name_placeholder": "Nom de l'application",
-      "no_executable": "Aucun programme à lancer n'a été trouvé dans le dossier racine de l'archive ni dans son dossier bin.",
+      "no_executable": "Aucun programme à lancer n'a été trouvé dans l'archive ou l'AppImage.",
       "no_tar": "Le programme tar n'est pas installé.",
-      "none": "Aucune application installée depuis une archive pour l'instant.",
+      "none": "Aucune application installée depuis un fichier pour l'instant.",
       "none_badge": "Aucune",
-      "pick_title": "Choisir une archive d'application",
+      "pick_title": "Choisir une archive d'application ou une AppImage",
       "remove": "Supprimer",
       "remove_done": "{name} a été supprimée.",
-      "title": "Installer depuis une archive (.tar.gz)"
+      "title": "Installer depuis un fichier (.tar.gz / .AppImage)"
     },
     "background": {
       "autostart_description": "Garde Kōon Hub dans la zone de notification et vérifie les mises à jour toutes les 4 heures",

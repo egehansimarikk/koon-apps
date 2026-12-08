@@ -167,25 +167,25 @@
       "working": "Выполняется…"
     },
     "archive": {
-      "bad_archive": "Это не подходящий архив .tar.gz, .tgz, .tar.xz или .tar.zst.",
+      "bad_archive": "Это не подходящий файл .tar.gz, .tgz, .tar.xz, .tar.zst или .AppImage.",
       "bad_name": "Введите название хотя бы с одной буквой или цифрой.",
       "badge_count": "Установлено: {count}",
       "bin_conflict": "В ~/.local/bin уже есть другая программа с таким именем. Выберите другое название.",
-      "choose": "Выбрать архив…",
-      "file_filter": "Архивы (.tar.gz, .tgz, .tar.xz, .tar.zst)",
-      "hint": "Установка приложения, поставляемого в виде tarball. Оно распаковывается в ~/.local/share/koon-apps-installed, не требует root и сохраняется при обновлении системы.",
+      "choose": "Выбрать файл…",
+      "file_filter": "Архивы и AppImage (.tar.gz, .tgz, .tar.xz, .tar.zst, .AppImage)",
+      "hint": "Установка приложения, поставляемого в виде tarball (.tar.gz) или .AppImage. Оно распаковывается в ~/.local/share/koon-apps-installed, не требует root и сохраняется при обновлении системы. Устанавливайте только файлы, которым доверяете.",
       "install": "Установить",
       "install_done": "{name} установлено. Его можно найти в меню приложений.",
       "name_label": "Название приложения",
       "name_placeholder": "Название приложения",
-      "no_executable": "В корневой папке архива и в папке bin не найдено программы для запуска.",
+      "no_executable": "В архиве или AppImage не найдено программы для запуска.",
       "no_tar": "Программа tar не установлена.",
-      "none": "Из архивов пока ничего не установлено.",
+      "none": "Из файлов пока ничего не установлено.",
       "none_badge": "Нет",
-      "pick_title": "Выберите архив приложения",
+      "pick_title": "Выберите архив приложения или AppImage",
       "remove": "Удалить",
       "remove_done": "{name} удалено.",
-      "title": "Установить из архива (.tar.gz)"
+      "title": "Установить из файла (.tar.gz / .AppImage)"
     },
     "background": {
       "autostart_description": "Держит Kōon Hub в системном трее и проверяет обновления каждые 4 часа",

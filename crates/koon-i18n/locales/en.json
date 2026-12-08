@@ -167,25 +167,25 @@
       "working": "Working…"
     },
     "archive": {
-      "bad_archive": "This is not a usable .tar.gz, .tgz, .tar.xz or .tar.zst archive.",
+      "bad_archive": "This is not a usable .tar.gz, .tgz, .tar.xz, .tar.zst or .AppImage file.",
       "bad_name": "Enter a name with at least one letter or digit.",
       "badge_count": "{count} installed",
       "bin_conflict": "A different program with this name already exists in ~/.local/bin. Pick another name.",
-      "choose": "Choose archive…",
-      "file_filter": "Archives (.tar.gz, .tgz, .tar.xz, .tar.zst)",
-      "hint": "Install an app shipped as a tarball. It is unpacked into ~/.local/share/koon-apps-installed, needs no root and survives system updates.",
+      "choose": "Choose file…",
+      "file_filter": "Archives and AppImages (.tar.gz, .tgz, .tar.xz, .tar.zst, .AppImage)",
+      "hint": "Install an app shipped as a tarball (.tar.gz) or an .AppImage. It is unpacked into ~/.local/share/koon-apps-installed, needs no root and survives system updates. Only install files you trust.",
       "install": "Install",
       "install_done": "{name} is installed. Find it in the app menu.",
       "name_label": "App name",
       "name_placeholder": "App name",
-      "no_executable": "No program to start was found in the archive's top folder or its bin folder.",
+      "no_executable": "No program to start was found in the archive or AppImage.",
       "no_tar": "The tar program is not installed.",
-      "none": "No apps installed from archives yet.",
+      "none": "No apps installed from files yet.",
       "none_badge": "None",
-      "pick_title": "Choose an application archive",
+      "pick_title": "Choose an application archive or AppImage",
       "remove": "Remove",
       "remove_done": "{name} was removed.",
-      "title": "Install from Archive (.tar.gz)"
+      "title": "Install from File (.tar.gz / .AppImage)"
     },
     "background": {
       "autostart_description": "Keep Kōon Hub in the system tray and check for updates every 4 hours",

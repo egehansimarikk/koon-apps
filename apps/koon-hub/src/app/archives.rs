@@ -1,4 +1,4 @@
-//! The "Install from Archive" card of the Apps & Gaming tab: pick a tarball,
+//! The "Install from File" card of the Apps & Gaming tab: pick a tarball or AppImage,
 //! confirm the display name, and list or remove what was installed this way.
 
 use iced::widget::{column, container, row, space, text_input};
@@ -137,6 +137,14 @@ mod tests {
         assert_shows(app.view(), SIZE, app.lang.t("hub.archive.install"));
         let _ = app.update(Message::CancelArchive);
         assert!(app.archive_pending.is_none());
+    }
+
+    #[test]
+    fn picking_an_appimage_proposes_a_clean_name() {
+        let mut app = app();
+        let path = PathBuf::from("/x/Cool-App-2.0-x86_64.AppImage");
+        let _ = app.update(Message::ArchivePicked(Some(path)));
+        assert_eq!(app.archive_pending.as_ref().map(|(_, n)| n.as_str()), Some("Cool-App"));
     }
 
     #[test]
