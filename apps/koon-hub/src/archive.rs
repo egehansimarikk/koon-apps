@@ -1,4 +1,4 @@
-//! One-click installer for applications shipped as a tarball.
+//! One-click installer for applications shipped as a tarball or an AppImage.
 //!
 //! Everything lives in the user's home, so no root is needed and an atomic OS
 //! update never touches it:
@@ -6,10 +6,16 @@
 //! 1. The archive (`.tar.gz`, `.tgz`, `.tar.xz`, `.tar.zst`) is checked and
 //!    extracted with `tar` into a staging folder; a single top-level wrapper
 //!    folder is stripped; the result moves to `~/.local/share/koon-apps-installed/<slug>/`.
+//!    An `.AppImage` is instead copied into the staging folder and run with
+//!    `--appimage-extract`, which needs no FUSE (`libfuse.so.2`); its
+//!    `squashfs-root` becomes the app folder.
 //! 2. The main executable comes from a bundled `.desktop` file, or else the
 //!    best-scoring ELF binary / script in the root or `bin/`; it gets `chmod +x`.
+//!    For an AppImage it is `AppRun`, else the program of its top-level
+//!    `.desktop` file, started by a small script that sets `APPDIR`.
 //! 3. The best icon (an `.svg`, else the largest `.png`) is picked; without
-//!    one the generic `application-x-executable` theme icon is used.
+//!    one the generic `application-x-executable` theme icon is used. An
+//!    AppImage's `.DirIcon` comes first.
 //! 4. `~/.local/bin/<slug>` links to the executable. The icon is copied, under
 //!    its own name, into `~/.local/share/icons/hicolor/`.
 //! 5. `~/.local/share/applications/koon-local-<slug>.desktop` launches the link:
@@ -21,19 +27,27 @@
 //!
 //! Errors that the UI translates are plain codes: `no_tar`, `bad_name`,
 //! `bad_archive`, `no_executable`, `bin_conflict`.
+//!
+//! Extracting an AppImage runs code from the downloaded file.
 
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// What the file picker offers (the last extension of each supported suffix).
-pub const PICKER_EXTENSIONS: [&str; 4] = ["gz", "tgz", "xz", "zst"];
+/// Its filters are case-sensitive, hence the spellings of `AppImage`.
+pub const PICKER_EXTENSIONS: [&str; 7] = ["gz", "tgz", "xz", "zst", "AppImage", "appimage", "APPIMAGE"];
 const SUFFIXES: [&str; 4] = [".tar.gz", ".tgz", ".tar.xz", ".tar.zst"];
 const DESKTOP_PREFIX: &str = "koon-local-";
 const GENERIC_ICON: &str = "application-x-executable";
 const MAX_DEPTH: usize = 6;
+const APPIMAGE_SUFFIX: &str = ".appimage";
+/// The script, inside an extracted AppImage, that `~/.local/bin` links to.
+const APPIMAGE_LAUNCHER: &str = ".koon-launch";
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// An app this tool installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,18 +102,66 @@ impl Paths {
     }
 }
 
-/// `true` for a file name ending in a supported archive suffix.
-pub fn is_supported(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_lowercase();
-    SUFFIXES.iter().any(|s| name.ends_with(s))
+fn lower_name(path: &Path) -> String {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_lowercase()
 }
 
-/// The file name without its archive suffix: the suggested display name.
+fn is_appimage(path: &Path) -> bool {
+    lower_name(path).ends_with(APPIMAGE_SUFFIX)
+}
+
+/// `true` for a file name ending in a supported archive suffix or `.AppImage`.
+pub fn is_supported(path: &Path) -> bool {
+    let name = lower_name(path);
+    is_appimage(path) || SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
+/// The file name without its suffix: the suggested display name. AppImage
+/// names also lose their trailing version and architecture.
 pub fn default_name(path: &Path) -> String {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let lower = name.to_lowercase();
-    let cut = SUFFIXES.iter().find(|s| lower.ends_with(**s)).map_or(name.len(), |s| name.len() - s.len());
-    name[..cut].to_owned()
+    let suffix = SUFFIXES.into_iter().chain([APPIMAGE_SUFFIX]).find(|s| lower.ends_with(s));
+    let stem = &name[..name.len() - suffix.map_or(0, str::len)];
+    if suffix == Some(APPIMAGE_SUFFIX) { strip_build_tokens(stem).to_owned() } else { stem.to_owned() }
+}
+
+/// `1.2.3` or `v2`; a bare number may be part of the app's name.
+fn is_version(token: &str) -> bool {
+    let (digits, prefixed) = match token.strip_prefix(['v', 'V']) {
+        Some(rest) => (rest, true),
+        None => (token, false),
+    };
+    digits.starts_with(|c: char| c.is_ascii_digit())
+        && (prefixed || digits.contains('.'))
+        && digits.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '+')
+}
+
+/// `Name-1.2.3-linux-x86_64` as `Name`. Never returns an empty name.
+fn strip_build_tokens(stem: &str) -> &str {
+    const PLATFORM: [&str; 12] = [
+        "x86_64", "x86-64", "amd64", "x64", "aarch64", "arm64", "armhf", "armv7l", "i386", "i686", "linux",
+        "glibc",
+    ];
+    const SEPARATORS: [char; 4] = ['-', '_', ' ', '.'];
+    let mut name = stem;
+    loop {
+        let lower = name.to_ascii_lowercase();
+        let platform = PLATFORM.iter().find(|t| lower.ends_with(*t)).and_then(|t| {
+            let head = &name[..name.len() - t.len()];
+            head.ends_with(SEPARATORS).then_some(head)
+        });
+        let version = || {
+            let at = name.rfind(['-', '_', ' '])?;
+            is_version(&name[at + 1..]).then(|| &name[..=at])
+        };
+        let Some(head) = platform.or_else(version) else { return name };
+        let head = head.trim_end_matches(SEPARATORS);
+        if head.is_empty() {
+            return name;
+        }
+        name = head;
+    }
 }
 
 /// A folder / file name for `name`: lowercase letters and digits joined by
@@ -343,6 +405,91 @@ pub fn find_icon(dir: &Path, slug: &str, hint: Option<&str>) -> Option<PathBuf> 
 }
 
 // ---------------------------------------------------------------------------
+// AppImage layout
+// ---------------------------------------------------------------------------
+
+/// The real file behind `path`, if it is inside `dir`. AppImages use symlinks
+/// for `AppRun`, `.DirIcon` and the top-level `.desktop` file.
+fn file_inside(dir: &Path, path: &Path) -> Option<PathBuf> {
+    let real = path.canonicalize().ok()?;
+    (real.starts_with(dir.canonicalize().ok()?) && real.is_file()).then_some(real)
+}
+
+/// The AppImage's top-level `.desktop` file, one shown in menus if possible.
+fn appimage_desktop(dir: &Path) -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "desktop") && file_inside(dir, p).is_some())
+        .collect();
+    found.sort();
+    found.sort_by_cached_key(|p| {
+        let text = fs::read_to_string(p).unwrap_or_default();
+        desktop_value(&text, "NoDisplay") == Some("true")
+    });
+    found.into_iter().next()
+}
+
+/// Writes the launcher for `entry` (relative to `dir`). The AppImage runtime
+/// normally sets `APPDIR`, and many `AppRun` scripts rely on it or on `$0`.
+fn write_launcher(dir: &Path, entry: &Path) -> Result<PathBuf, String> {
+    let quoted = entry.display().to_string().replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\nAPPDIR=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexport APPDIR\n\
+         exec \"$APPDIR\"/'{quoted}' \"$@\"\n"
+    );
+    let launcher = dir.join(APPIMAGE_LAUNCHER);
+    // Never write through a symlink shipped under this name.
+    remove_if_present(&launcher)?;
+    fs::write(&launcher, script).map_err(|e| e.to_string())?;
+    make_executable(&launcher).map_err(|e| e.to_string())?;
+    Ok(launcher)
+}
+
+/// What to start in an extracted AppImage: `AppRun`, else the program named by
+/// its top-level `.desktop` file.
+fn detect_appimage(dir: &Path) -> Result<Detected, String> {
+    let desktop = appimage_desktop(dir);
+    let text = desktop.as_ref().and_then(|d| fs::read_to_string(d).ok()).unwrap_or_default();
+    let named = || {
+        let program = exec_program(desktop_value(&text, "Exec")?)?;
+        resolve_in(dir, &program).or_else(|| resolve_in(&dir.join("usr"), &program))
+    };
+    let app_run = Some(dir.join("AppRun")).filter(|p| file_inside(dir, p).is_some());
+    let entry = app_run.or_else(named).ok_or("no_executable")?;
+    make_executable(&entry).map_err(|e| e.to_string())?;
+    let exec = write_launcher(dir, entry.strip_prefix(dir).map_err(|e| e.to_string())?)?;
+    let icon_hint = desktop_value(&text, "Icon").map(str::to_owned).filter(|i| !i.is_empty());
+    Ok(Detected { exec, icon_hint, desktop })
+}
+
+/// `.DirIcon` as a file with an image extension. A plain `.DirIcon` file is
+/// copied to one named after the app.
+fn dir_icon(dir: &Path, slug: &str) -> Option<PathBuf> {
+    let real = file_inside(dir, &dir.join(".DirIcon"))?;
+    let is_image = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("png");
+    if real.extension().is_some_and(is_image) {
+        // Keep the path under `dir`, which may itself be reached by a symlink.
+        return Some(dir.join(real.strip_prefix(dir.canonicalize().ok()?).ok()?));
+    }
+    let mut head = Vec::new();
+    fs::File::open(&real).ok()?.take(256).read_to_end(&mut head).ok()?;
+    let ext = if png_area(&real).is_some() {
+        "png"
+    } else if String::from_utf8_lossy(&head).trim_start().starts_with('<') {
+        "svg"
+    } else {
+        return None;
+    };
+    let folder = dir.join(".koon-icon");
+    fs::create_dir(&folder).ok()?;
+    let copy = folder.join(format!("{slug}.{ext}"));
+    fs::copy(&real, &copy).ok()?;
+    Some(copy)
+}
+
+// ---------------------------------------------------------------------------
 // Desktop entry
 // ---------------------------------------------------------------------------
 
@@ -550,6 +697,69 @@ fn extract(archive: &Path, staging: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// `false` for an ELF file without the type 2 AppImage mark. Running one with
+/// `--appimage-extract` would start the program instead of unpacking it.
+fn can_self_extract(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = fs::File::open(path).and_then(|f| f.take(11).read_to_end(&mut head));
+    read.is_ok() && (!head.starts_with(b"\x7fELF") || head.get(8..11) == Some(b"AI\x02"))
+}
+
+/// Starts `command`, retrying while the new copy is still open for writing in a
+/// child that another thread has just forked.
+fn spawn_copy(command: &mut Command) -> std::io::Result<std::process::Child> {
+    for _ in 0..50 {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other,
+        }
+    }
+    command.spawn()
+}
+
+/// Unpacks an AppImage in `staging` and returns its `squashfs-root`.
+fn extract_appimage(appimage: &Path, staging: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(staging).map_err(|e| e.to_string())?;
+    let copy = staging.join("package.AppImage");
+    fs::copy(appimage, &copy).map_err(|e| format!("bad_archive: {e}"))?;
+    if !can_self_extract(&copy) {
+        return Err("bad_archive".into());
+    }
+    make_executable(&copy).map_err(|e| e.to_string())?;
+
+    let mut command = Command::new(&copy);
+    command
+        .arg("--appimage-extract")
+        .current_dir(staging)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
+        .env("HOME", koon_sys::home_dir())
+        .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        // The runtime lists every file it writes.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = spawn_copy(&mut command).map_err(|e| format!("bad_archive: {e}"))?;
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if started.elapsed() > EXTRACT_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("bad_archive: extraction timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let root = staging.join("squashfs-root");
+    let is_dir = fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir());
+    if status.success() && is_dir { Ok(root) } else { Err(format!("bad_archive: {status}")) }
+}
+
 fn install_blocking(paths: &Paths, archive: &Path, name: &str) -> Result<Installed, String> {
     if !is_supported(archive) {
         return Err("bad_archive".into());
@@ -565,11 +775,13 @@ fn install_blocking(paths: &Paths, archive: &Path, name: &str) -> Result<Install
     fs::create_dir_all(&paths.root).map_err(|e| e.to_string())?;
     let staging = paths.root.join(format!(".staging-{slug}"));
     let _ = fs::remove_dir_all(&staging);
-    let result = extract(archive, &staging).and_then(|app| {
+    let appimage = is_appimage(archive);
+    let unpack = if appimage { extract_appimage } else { extract };
+    let result = unpack(archive, &staging).and_then(|app| {
         let target = paths.app_dir(&slug);
         let _ = fs::remove_dir_all(&target);
         fs::rename(&app, &target).map_err(|e| e.to_string())?;
-        register(paths, &slug, &name, &target).inspect_err(|_| {
+        register(paths, &slug, &name, &target, appimage).inspect_err(|_| {
             let _ = fs::remove_dir_all(&target);
         })
     });
@@ -580,8 +792,9 @@ fn install_blocking(paths: &Paths, archive: &Path, name: &str) -> Result<Install
 }
 
 /// `~/.local/bin` link, icon, `.desktop` file and install record for `dir`.
-fn register(paths: &Paths, slug: &str, name: &str, dir: &Path) -> Result<(), String> {
-    let detected = detect_entrypoint(dir, slug).ok_or("no_executable")?;
+fn register(paths: &Paths, slug: &str, name: &str, dir: &Path, appimage: bool) -> Result<(), String> {
+    let detected =
+        if appimage { detect_appimage(dir)? } else { detect_entrypoint(dir, slug).ok_or("no_executable")? };
     make_executable(&detected.exec).map_err(|e| e.to_string())?;
 
     fs::create_dir_all(&paths.bin).map_err(|e| e.to_string())?;
@@ -592,7 +805,10 @@ fn register(paths: &Paths, slug: &str, name: &str, dir: &Path) -> Result<(), Str
     // Reinstalling: drop what the previous version copied.
     remove_recorded(paths, slug)?;
     let desktop = paths.desktop(slug);
-    let source_icon = find_icon(dir, slug, detected.icon_hint.as_deref());
+    let source_icon = appimage
+        .then(|| dir_icon(dir, slug))
+        .flatten()
+        .or_else(|| find_icon(dir, slug, detected.icon_hint.as_deref()));
     let target_icon = source_icon.as_deref().and_then(|i| icon_target(paths, i));
 
     // Recorded before copying, so a half-finished install can still be removed.
@@ -610,7 +826,9 @@ fn register(paths: &Paths, slug: &str, name: &str, dir: &Path) -> Result<(), Str
     let icon =
         target_icon.or(source_icon).map_or_else(|| GENERIC_ICON.to_owned(), |p| p.display().to_string());
 
-    let bundled = detected.desktop.into_iter().chain(desktop_files(dir)).find_map(|file| {
+    // An AppImage's deeper `.desktop` files belong to bundled helpers.
+    let others = if appimage { Vec::new() } else { desktop_files(dir) };
+    let bundled = detected.desktop.into_iter().chain(others).find_map(|file| {
         let text = fs::read_to_string(&file).ok()?;
         let class = file.file_stem()?.to_str()?;
         adapt_desktop_entry(&text, name, &link, dir, &icon, class)
@@ -873,7 +1091,7 @@ mod tests {
               TryExec=real\nDBusActivatable=true\nIcon=shiny\nMimeType=text/plain;\n\n\
               [Desktop Action new]\nName=New\nExec=/opt/x/real --new\n",
         );
-        register(&paths, "my-app", "My App", &dir).unwrap();
+        register(&paths, "my-app", "My App", &dir, false).unwrap();
 
         let entry = fs::read_to_string(paths.desktop("my-app")).unwrap();
         let link = paths.link("my-app").display().to_string();
@@ -898,7 +1116,7 @@ mod tests {
         let dir = paths.app_dir("coolapp");
         write(&dir.join("coolapp"), b"\x7fELF....");
         write(&dir.join("coolapp.png"), &png(32, 32));
-        register(&paths, "coolapp", "Coolapp", &dir).unwrap();
+        register(&paths, "coolapp", "Coolapp", &dir, false).unwrap();
         assert_eq!(fs::read(&theirs).unwrap(), b"someone else's");
 
         // A tampered record cannot reach outside our folders.
@@ -920,5 +1138,122 @@ mod tests {
         assert_eq!(install_blocking(&paths, &tmp.0.join("a.tar.gz"), "mine").unwrap_err(), "bin_conflict");
         assert!(fs::read(paths.bin.join("mine")).is_ok());
         assert_eq!(remove_in(&paths, "../x").unwrap_err(), "bad_name");
+    }
+
+    #[test]
+    fn appimage_names() {
+        for ok in ["a.AppImage", "a.appimage", "a.APPIMAGE"] {
+            assert!(is_supported(Path::new(ok)), "{ok}");
+        }
+        assert!(!is_supported(Path::new("a.AppImage.zsync")));
+        for (file, name, slug) in [
+            ("Obsidian-1.5.3.AppImage", "Obsidian", "obsidian"),
+            ("Cursor-0.42.3-x86_64.AppImage", "Cursor", "cursor"),
+            ("My_App_v2-linux-amd64.appimage", "My_App", "my-app"),
+            ("LM-Studio-0.3.5-2-x64.AppImage", "LM-Studio-0.3.5-2", "lm-studio-0-3-5-2"),
+            ("krita-5.2.2-x86_64.appimage", "krita", "krita"),
+            ("Tool.x86_64.AppImage", "Tool", "tool"),
+            ("Studio-3.AppImage", "Studio-3", "studio-3"),
+            ("Box64.AppImage", "Box64", "box64"),
+            ("x86_64.AppImage", "x86_64", "x86-64"),
+        ] {
+            assert_eq!(default_name(Path::new(file)), name, "{file}");
+            assert_eq!(slugify(name).as_deref(), Some(slug), "{file}");
+        }
+    }
+
+    /// A script standing in for an AppImage: `--appimage-extract` runs `body`.
+    fn mock_appimage(path: &Path, body: &str) {
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --appimage-extract ] || exit 2\n\
+             [ \"$APPIMAGE_EXTRACT_AND_RUN\" = 1 ] || exit 3\n{body}\n"
+        );
+        write(path, script.as_bytes());
+    }
+
+    #[test]
+    fn appimage_install_list_and_remove() {
+        let tmp = Tmp::new("appimage");
+        let paths = tmp.paths();
+        let file = tmp.0.join("Cool-App-1.0-x86_64.AppImage");
+        mock_appimage(
+            &file,
+            r#"mkdir -p squashfs-root/usr/share/applications squashfs-root/usr/share/icons
+cd squashfs-root
+printf '#!/bin/sh\necho "$APPDIR|$1"\n' > AppRun
+printf '[Desktop Entry]\nType=Application\nName=Cool\nExec=AppRun --no-sandbox %%U\nIcon=cool\n' > usr/share/applications/cool.desktop
+ln -s usr/share/applications/cool.desktop cool.desktop
+printf '<svg/>' > usr/share/icons/cool.svg
+ln -s usr/share/icons/cool.svg .DirIcon"#,
+        );
+
+        let app = install_blocking(&paths, &file, "Cool App").unwrap();
+        let dir = paths.app_dir("cool-app");
+        assert_eq!(fs::read_link(paths.link("cool-app")).unwrap(), dir.join(APPIMAGE_LAUNCHER));
+        assert_ne!(fs::metadata(dir.join("AppRun")).unwrap().permissions().mode() & 0o111, 0);
+        assert!(!paths.root.join(".staging-cool-app").exists());
+
+        // The link starts AppRun with APPDIR set and the arguments passed on.
+        let out = Command::new(paths.link("cool-app")).arg("a b").env_remove("APPDIR").output().unwrap();
+        let expected = format!("{}|a b\n", dir.canonicalize().unwrap().display());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+
+        let entry = fs::read_to_string(paths.desktop("cool-app")).unwrap();
+        let link = paths.link("cool-app").display().to_string();
+        assert!(entry.contains(&format!("Exec=\"{link}\" --no-sandbox %U\n")), "{entry}");
+        assert!(entry.contains("X-Koon-Archive-Install=true\n"));
+        assert!(entry.contains("StartupWMClass=cool\n"));
+        let icon = paths.svg_icons().join("cool.svg");
+        assert!(icon.is_file() && entry.contains(&format!("Icon={}\n", icon.display())), "{entry}");
+        assert_eq!(list_in(&paths), vec![app]);
+
+        remove_in(&paths, "cool-app").unwrap();
+        assert!(!dir.exists() && !icon.exists() && !paths.desktop("cool-app").exists());
+        assert!(fs::symlink_metadata(paths.link("cool-app")).is_err());
+        assert!(list_in(&paths).is_empty());
+    }
+
+    #[test]
+    fn appimage_without_app_run_uses_the_desktop_program() {
+        let tmp = Tmp::new("appimage-exec");
+        let paths = tmp.paths();
+        let file = tmp.0.join("tool.AppImage");
+        mock_appimage(
+            &file,
+            r#"mkdir -p squashfs-root/usr/bin
+cd squashfs-root
+printf '#!/bin/sh\necho ran\n' > usr/bin/tool
+printf '[Desktop Entry]\nExec=tool\n' > tool.desktop
+printf '\211PNG\r\n\032\n\000\000\000\rIHDR\000\000\000\100\000\000\000\100' > .DirIcon"#,
+        );
+        install_blocking(&paths, &file, "Tool").unwrap();
+        let out = Command::new(paths.link("tool")).output().unwrap();
+        assert_eq!(out.stdout, b"ran\n");
+        assert!(paths.png_icons().join("tool.png").is_file());
+    }
+
+    #[test]
+    fn appimage_failures_leave_nothing_behind() {
+        let tmp = Tmp::new("appimage-bad");
+        let paths = tmp.paths();
+        let file = tmp.0.join("bad.AppImage");
+        let outside = tmp.0.join("outside");
+        write(&outside, b"#!/bin/sh\n");
+        let escape = format!("mkdir squashfs-root && ln -s '{}' squashfs-root/AppRun", outside.display());
+        for (body, error) in [
+            ("exit 1", "bad_archive"),
+            ("true", "bad_archive"),
+            ("ln -s /tmp squashfs-root", "bad_archive"),
+            (escape.as_str(), "no_executable"),
+        ] {
+            mock_appimage(&file, body);
+            let err = install_blocking(&paths, &file, "Bad").unwrap_err();
+            assert!(err.starts_with(error), "{body}: {err}");
+            assert!(!paths.app_dir("bad").exists() && !paths.root.join(".staging-bad").exists());
+            assert!(list_in(&paths).is_empty());
+        }
+        // An ordinary program renamed to .AppImage is never started.
+        write(&file, b"\x7fELF\x02\x01\x01\0\0\0\0\0");
+        assert_eq!(install_blocking(&paths, &file, "Bad").unwrap_err(), "bad_archive");
     }
 }

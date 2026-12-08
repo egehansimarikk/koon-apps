@@ -167,25 +167,25 @@
       "working": "処理中…"
     },
     "archive": {
-      "bad_archive": "使用できる .tar.gz、.tgz、.tar.xz、.tar.zst アーカイブではありません。",
+      "bad_archive": "使用できる .tar.gz、.tgz、.tar.xz、.tar.zst、.AppImage ファイルではありません。",
       "bad_name": "文字または数字を1つ以上含む名前を入力してください。",
       "badge_count": "{count} 件インストール済み",
       "bin_conflict": "~/.local/bin に同じ名前の別のプログラムがあります。別の名前を選んでください。",
-      "choose": "アーカイブを選択…",
-      "file_filter": "アーカイブ (.tar.gz, .tgz, .tar.xz, .tar.zst)",
-      "hint": "tarball で配布されているアプリをインストールします。~/.local/share/koon-apps-installed に展開され、root 権限は不要で、システムアップデートの影響を受けません。",
+      "choose": "ファイルを選択…",
+      "file_filter": "アーカイブと AppImage (.tar.gz, .tgz, .tar.xz, .tar.zst, .AppImage)",
+      "hint": "tarball (.tar.gz) または .AppImage で配布されているアプリをインストールします。~/.local/share/koon-apps-installed に展開され、root 権限は不要で、システムアップデートの影響を受けません。信頼できるファイルのみインストールしてください。",
       "install": "インストール",
       "install_done": "{name} をインストールしました。アプリメニューから起動できます。",
       "name_label": "アプリ名",
       "name_placeholder": "アプリ名",
-      "no_executable": "アーカイブの最上位フォルダーおよび bin フォルダーに起動できるプログラムが見つかりませんでした。",
+      "no_executable": "アーカイブまたは AppImage 内に起動できるプログラムが見つかりませんでした。",
       "no_tar": "tar がインストールされていません。",
-      "none": "アーカイブからインストールしたアプリはまだありません。",
+      "none": "ファイルからインストールしたアプリはまだありません。",
       "none_badge": "なし",
-      "pick_title": "アプリのアーカイブを選択",
+      "pick_title": "アプリのアーカイブまたは AppImage を選択",
       "remove": "削除",
       "remove_done": "{name} を削除しました。",
-      "title": "アーカイブからインストール (.tar.gz)"
+      "title": "ファイルからインストール (.tar.gz / .AppImage)"
     },
     "background": {
       "autostart_description": "Kōon Hub をシステムトレイに常駐させ、4 時間ごとに更新を確認します",
