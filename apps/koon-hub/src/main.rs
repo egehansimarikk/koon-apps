@@ -18,6 +18,7 @@ mod background;
 mod bootc;
 mod certs;
 mod cli;
+mod github;
 mod health;
 mod launchers;
 mod parsers;

@@ -7,6 +7,8 @@ use koon_ui::theme::{self, spacing};
 use koon_ui::typography::{body, caption};
 use koon_ui::{BadgeKind, accent_button, ghost_button, glass_card_with, status_badge};
 
+use crate::archive;
+
 use super::{App, Message};
 
 impl App {
@@ -55,6 +57,23 @@ impl App {
             content = content.push(accent_button(lang.t("hub.archive.choose"), Some(Message::PickArchive)));
         }
 
+        let checkable = self
+            .archive_apps
+            .iter()
+            .flatten()
+            .any(|a| a.manifest.as_ref().is_some_and(archive::Manifest::checkable));
+        if checkable {
+            content = content.push(if self.updates_checking {
+                ghost_button(lang.t("hub.archive.checking"), None, Some(self.spin))
+            } else {
+                ghost_button(
+                    lang.t("hub.archive.check_updates"),
+                    idle.then_some(Message::CheckAppUpdates),
+                    None,
+                )
+            });
+        }
+
         match &self.archive_apps {
             Some(list) if list.is_empty() => content = content.push(caption(lang.t("hub.archive.none"))),
             Some(list) => {
@@ -64,16 +83,26 @@ impl App {
                         idle.then(|| Message::RemoveArchiveApp(app.slug.clone())),
                         None,
                     );
+                    let version = app.manifest.as_ref().map(|m| m.version.as_str()).filter(|v| !v.is_empty());
+                    let detail = match version {
+                        Some(v) => format!("{v} · ~/.local/bin/{}", app.slug),
+                        None => format!("~/.local/bin/{}", app.slug),
+                    };
+                    let mut actions = row![].spacing(spacing::SM).align_y(Alignment::Center);
+                    if let Some(update) = self.updates.get(&app.slug) {
+                        actions = actions.push(status_badge(BadgeKind::Warn, update.version.as_str())).push(
+                            accent_button(
+                                lang.t("hub.archive.update"),
+                                idle.then(|| Message::UpdateApp(app.slug.clone())),
+                            ),
+                        );
+                    }
                     content = content.push(
                         container(
                             row![
-                                column![
-                                    body(app.name.as_str()),
-                                    caption(format!("~/.local/bin/{}", app.slug))
-                                ]
-                                .spacing(2),
+                                column![body(app.name.as_str()), caption(detail)].spacing(2),
                                 space::horizontal(),
-                                remove
+                                actions.push(remove)
                             ]
                             .spacing(spacing::MD)
                             .align_y(Alignment::Center),
@@ -100,13 +129,12 @@ mod tests {
     use iced::Size;
 
     use super::*;
-    use crate::archive;
     use crate::test_support::{assert_shows, click};
 
     const SIZE: Size = Size::new(900.0, 3000.0);
 
     fn installed() -> archive::Installed {
-        archive::Installed { slug: "cool-app".into(), name: "Cool App".into() }
+        archive::Installed { slug: "cool-app".into(), name: "Cool App".into(), manifest: None }
     }
 
     fn app() -> App {

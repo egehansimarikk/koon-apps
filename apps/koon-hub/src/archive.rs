@@ -25,6 +25,12 @@
 //!    removing the app deletes them; `update-desktop-database` and
 //!    `kbuildsycoca6` refresh the menu.
 //!
+//! 7. `koon-apps-installed/<slug>/manifest.json` says where the app came from
+//!    (`local`, `github` or `direct_url`), its version and, for GitHub, the
+//!    repository and asset pattern, so that [`crate::github`] can look for
+//!    updates. An update unpacks the new build into staging, then swaps it
+//!    for the old folder with two renames; a failed swap puts the old one back.
+//!
 //! Errors that the UI translates are plain codes: `no_tar`, `bad_name`,
 //! `bad_archive`, `no_executable`, `bin_conflict`.
 //!
@@ -54,6 +60,47 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct Installed {
     pub slug: String,
     pub name: String,
+    /// `None` for installs made before manifests existed.
+    pub manifest: Option<Manifest>,
+}
+
+const MANIFEST: &str = "manifest.json";
+
+/// `koon-apps-installed/<slug>/manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Manifest {
+    pub slug: String,
+    pub name: String,
+    /// The release tag, or empty when unknown.
+    #[serde(default)]
+    pub version: String,
+    /// `github`, `direct_url` or `local` (a file the user picked).
+    pub source_type: String,
+    /// `owner/repo`; empty for a local file.
+    #[serde(default)]
+    pub repo: String,
+    /// Which release asset to take, `*` matching anything; empty picks the best one.
+    #[serde(default)]
+    pub asset_pattern: String,
+    /// Seconds since the Unix epoch.
+    #[serde(default)]
+    pub installed_at: u64,
+}
+
+impl Manifest {
+    /// `true` when GitHub can be asked for a newer release.
+    pub fn checkable(&self) -> bool {
+        matches!(self.source_type.as_str(), "github" | "direct_url") && crate::github::valid_repo(&self.repo)
+    }
+}
+
+/// Where an install came from; `None` at the call sites means a local file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub source_type: String,
+    pub repo: String,
+    pub asset_pattern: String,
+    pub version: String,
 }
 
 /// Where things go; [`Paths::user`] is the real layout.
@@ -93,6 +140,15 @@ impl Paths {
     /// archive cannot ship its own.
     fn record(&self, slug: &str) -> PathBuf {
         self.root.join(format!("{slug}.files"))
+    }
+    fn manifest(&self, slug: &str) -> PathBuf {
+        self.app_dir(slug).join(MANIFEST)
+    }
+    fn staging(&self, slug: &str) -> PathBuf {
+        self.root.join(format!(".staging-{slug}"))
+    }
+    fn backup(&self, slug: &str) -> PathBuf {
+        self.root.join(format!(".old-{slug}"))
     }
     fn svg_icons(&self) -> PathBuf {
         self.icons.join("scalable/apps")
@@ -760,35 +816,116 @@ fn extract_appimage(appimage: &Path, staging: &Path) -> Result<PathBuf, String> 
     if status.success() && is_dir { Ok(root) } else { Err(format!("bad_archive: {status}")) }
 }
 
-fn install_blocking(paths: &Paths, archive: &Path, name: &str) -> Result<Installed, String> {
-    if !is_supported(archive) {
-        return Err("bad_archive".into());
-    }
-    let name = one_line(name);
-    let slug = slugify(&name).ok_or("bad_name")?;
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The manifest of `slug`, if it has a valid one.
+pub fn read_manifest(paths: &Paths, slug: &str) -> Option<Manifest> {
+    let text = fs::read_to_string(paths.manifest(slug)).ok()?;
+    let manifest: Manifest = serde_json::from_str(&text).ok()?;
+    (manifest.slug == slug).then_some(manifest)
+}
+
+fn write_manifest(paths: &Paths, manifest: &Manifest) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(manifest).map_err(|e| e.to_string())?;
+    let file = paths.manifest(&manifest.slug);
+    // Never write through a symlink shipped under this name.
+    remove_if_present(&file)?;
+    fs::write(file, json + "\n").map_err(|e| e.to_string())
+}
+
+/// Unpacks `archive`, swaps it in for the app folder of `slug` and registers it.
+/// An existing folder is renamed aside first and put back when anything fails.
+fn install_as(
+    paths: &Paths,
+    archive: &Path,
+    name: &str,
+    slug: &str,
+    origin: Option<&Origin>,
+) -> Result<(), String> {
     // Never replace a program the user put in ~/.local/bin themselves.
-    let link = paths.link(&slug);
+    let link = paths.link(slug);
     if fs::symlink_metadata(&link).is_ok_and(|m| !m.is_symlink()) {
         return Err("bin_conflict".into());
     }
 
     fs::create_dir_all(&paths.root).map_err(|e| e.to_string())?;
-    let staging = paths.root.join(format!(".staging-{slug}"));
+    let (staging, backup, target) = (paths.staging(slug), paths.backup(slug), paths.app_dir(slug));
     let _ = fs::remove_dir_all(&staging);
+    let _ = fs::remove_dir_all(&backup);
     let appimage = is_appimage(archive);
     let unpack = if appimage { extract_appimage } else { extract };
     let result = unpack(archive, &staging).and_then(|app| {
-        let target = paths.app_dir(&slug);
-        let _ = fs::remove_dir_all(&target);
-        fs::rename(&app, &target).map_err(|e| e.to_string())?;
-        register(paths, &slug, &name, &target, appimage).inspect_err(|_| {
+        let had_old = target.exists();
+        if had_old {
+            fs::rename(&target, &backup).map_err(|e| e.to_string())?;
+        }
+        let swapped = fs::rename(&app, &target).map_err(|e| e.to_string()).and_then(|()| {
+            register(paths, slug, name, &target, appimage)?;
+            let manifest = Manifest {
+                slug: slug.to_owned(),
+                name: name.to_owned(),
+                version: origin.map(|o| o.version.clone()).unwrap_or_default(),
+                source_type: origin.map_or("local", |o| o.source_type.as_str()).to_owned(),
+                repo: origin.map(|o| o.repo.clone()).unwrap_or_default(),
+                asset_pattern: origin.map(|o| o.asset_pattern.clone()).unwrap_or_default(),
+                installed_at: now_secs(),
+            };
+            write_manifest(paths, &manifest)
+        });
+        if let Err(err) = swapped {
             let _ = fs::remove_dir_all(&target);
-        })
+            if had_old {
+                let _ = fs::rename(&backup, &target);
+                // The old build's link, menu entry and icon were rebuilt for the new one.
+                let _ = register(paths, slug, name, &target, is_old_appimage(&target));
+            }
+            return Err(err);
+        }
+        Ok(())
     });
     let _ = fs::remove_dir_all(&staging);
-    result?;
+    let _ = fs::remove_dir_all(&backup);
+    result
+}
+
+/// An extracted AppImage has the launcher script written at install time.
+fn is_old_appimage(dir: &Path) -> bool {
+    dir.join(APPIMAGE_LAUNCHER).is_file()
+}
+
+fn install_blocking(
+    paths: &Paths,
+    archive: &Path,
+    name: &str,
+    origin: Option<&Origin>,
+) -> Result<Installed, String> {
+    if !is_supported(archive) {
+        return Err("bad_archive".into());
+    }
+    let name = one_line(name);
+    let slug = slugify(&name).ok_or("bad_name")?;
+    install_as(paths, archive, &name, &slug, origin)?;
     refresh_desktop_database(&paths.applications);
-    Ok(Installed { slug, name })
+    Ok(Installed { manifest: read_manifest(paths, &slug), slug, name })
+}
+
+/// Replaces the installed `slug` by the build in `archive`, keeping its name.
+fn update_blocking(paths: &Paths, slug: &str, archive: &Path, version: &str) -> Result<Installed, String> {
+    if !is_slug(slug) || !is_supported(archive) {
+        return Err("bad_archive".into());
+    }
+    let old = read_manifest(paths, slug).filter(Manifest::checkable).ok_or("bad_name")?;
+    let origin = Origin {
+        source_type: old.source_type.clone(),
+        repo: old.repo.clone(),
+        asset_pattern: old.asset_pattern.clone(),
+        version: version.to_owned(),
+    };
+    install_as(paths, archive, &old.name, slug, Some(&origin))?;
+    refresh_desktop_database(&paths.applications);
+    Ok(Installed { manifest: read_manifest(paths, slug), slug: slug.to_owned(), name: old.name })
 }
 
 /// `~/.local/bin` link, icon, `.desktop` file and install record for `dir`.
@@ -841,8 +978,14 @@ fn register(paths: &Paths, slug: &str, name: &str, dir: &Path, appimage: bool) -
     Ok(())
 }
 
-pub async fn install(archive: PathBuf, name: String) -> Result<Installed, String> {
-    tokio::task::spawn_blocking(move || install_blocking(&Paths::user(), &archive, &name))
+pub async fn install(archive: PathBuf, name: String, origin: Option<Origin>) -> Result<Installed, String> {
+    tokio::task::spawn_blocking(move || install_blocking(&Paths::user(), &archive, &name, origin.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub async fn update(slug: String, archive: PathBuf, version: String) -> Result<Installed, String> {
+    tokio::task::spawn_blocking(move || update_blocking(&Paths::user(), &slug, &archive, &version))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -857,7 +1000,11 @@ pub fn list_in(paths: &Paths) -> Vec<Installed> {
             let text = fs::read_to_string(e.path()).ok()?;
             let managed = desktop_value(&text, "X-Koon-Archive-Install") == Some("true");
             let name = desktop_value(&text, "Name").unwrap_or(&slug).to_owned();
-            (managed && is_slug(&slug)).then_some(Installed { slug, name })
+            (managed && is_slug(&slug)).then(|| Installed {
+                manifest: read_manifest(paths, &slug),
+                slug,
+                name,
+            })
         })
         .collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
@@ -868,23 +1015,34 @@ pub async fn list() -> Vec<Installed> {
     tokio::task::spawn_blocking(|| list_in(&Paths::user())).await.unwrap_or_default()
 }
 
+/// Removes everything installed for `slug`: the menu entry first, so it
+/// disappears even if something else fails, then the recorded icons, the
+/// `~/.local/bin` link and the app folder (with its manifest). Every step is
+/// tried; the first error is returned. The menu cache is refreshed at the end.
 pub fn remove_in(paths: &Paths, slug: &str) -> Result<(), String> {
     if !is_slug(slug) {
         return Err("bad_name".into());
     }
-    let dir = paths.app_dir(slug);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
+    let mut first_error: Option<String> = None;
+    let mut keep = |result: Result<(), String>| {
+        if let Err(e) = result {
+            first_error.get_or_insert(e);
+        }
+    };
+    // Installs made before the record existed only have the `.desktop` file.
+    keep(remove_if_present(&paths.desktop(slug)));
+    keep(remove_recorded(paths, slug));
     let link = paths.link(slug);
     if fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink()) {
-        fs::remove_file(&link).map_err(|e| e.to_string())?;
+        keep(fs::remove_file(&link).map_err(|e| e.to_string()));
     }
-    remove_recorded(paths, slug)?;
-    // Installs made before the record existed only have this.
-    remove_if_present(&paths.desktop(slug))?;
+    for dir in [paths.app_dir(slug), paths.staging(slug), paths.backup(slug)] {
+        if dir.exists() {
+            keep(fs::remove_dir_all(&dir).map_err(|e| e.to_string()));
+        }
+    }
     refresh_desktop_database(&paths.applications);
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 pub async fn remove(slug: String) -> Result<(), String> {
@@ -1052,8 +1210,10 @@ mod tests {
             .unwrap();
         assert!(status.success());
 
-        let app = install_blocking(&paths, &tarball, "Cool App").unwrap();
-        assert_eq!(app, Installed { slug: "cool-app".into(), name: "Cool App".into() });
+        let app = install_blocking(&paths, &tarball, "Cool App", None).unwrap();
+        assert_eq!((app.slug.as_str(), app.name.as_str()), ("cool-app", "Cool App"));
+        let m = app.manifest.unwrap();
+        assert_eq!((m.source_type.as_str(), m.version.as_str(), m.repo.as_str()), ("local", "", ""));
         let exec = paths.app_dir("cool-app").join("coolapp");
         assert!(exec.is_file(), "wrapper folder is stripped");
         assert_ne!(fs::metadata(&exec).unwrap().permissions().mode() & 0o111, 0);
@@ -1064,9 +1224,9 @@ mod tests {
         assert!(entry.contains(&format!("Icon={}\n", icon.display())), "{entry}");
         assert_eq!(recorded_files(&paths, "cool-app"), vec![paths.desktop("cool-app"), icon.clone()]);
         // Reinstalling replaces our own icon instead of treating it as foreign.
-        install_blocking(&paths, &tarball, "Cool App").unwrap();
+        install_blocking(&paths, &tarball, "Cool App", None).unwrap();
         assert_eq!(recorded_files(&paths, "cool-app"), vec![paths.desktop("cool-app"), icon.clone()]);
-        assert_eq!(list_in(&paths), vec![app]);
+        assert_eq!(list_in(&paths).iter().map(|a| a.slug.as_str()).collect::<Vec<_>>(), ["cool-app"]);
         assert!(!paths.root.join(".staging-cool-app").exists());
 
         remove_in(&paths, "cool-app").unwrap();
@@ -1104,7 +1264,103 @@ mod tests {
             assert!(!entry.contains(gone), "{gone}");
         }
         assert!(paths.svg_icons().join("shiny.svg").is_file());
-        assert_eq!(list_in(&paths), vec![Installed { slug: "my-app".into(), name: "My App".into() }]);
+        assert_eq!(
+            list_in(&paths),
+            vec![Installed { slug: "my-app".into(), name: "My App".into(), manifest: None }]
+        );
+    }
+
+    fn tarball_with(tmp: &Tmp, tag: &str, body: &[u8]) -> PathBuf {
+        let src = tmp.0.join(format!("src-{tag}/wrapper"));
+        write(&src.join("coolapp"), b"\x7fELF....");
+        write(&src.join("version.txt"), body);
+        let tarball = tmp.0.join(format!("Cool-{tag}.tar.gz"));
+        let status = Command::new("tar")
+            .args([
+                "-czf",
+                &tarball.display().to_string(),
+                "-C",
+                &tmp.0.join(format!("src-{tag}")).display().to_string(),
+            ])
+            .arg("wrapper")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        tarball
+    }
+
+    #[test]
+    fn update_swaps_the_folder_and_bumps_the_manifest() {
+        let tmp = Tmp::new("update");
+        let paths = tmp.paths();
+        let origin = Origin {
+            source_type: "github".into(),
+            repo: "o/cool".into(),
+            asset_pattern: "Cool-*.tar.gz".into(),
+            version: "v1.0.0".into(),
+        };
+        install_blocking(&paths, &tarball_with(&tmp, "1", b"one"), "Cool App", Some(&origin)).unwrap();
+        let manifest = read_manifest(&paths, "cool-app").unwrap();
+        assert_eq!((manifest.version.as_str(), manifest.repo.as_str()), ("v1.0.0", "o/cool"));
+        assert!(manifest.checkable());
+
+        let app = update_blocking(&paths, "cool-app", &tarball_with(&tmp, "2", b"two"), "v1.1.0").unwrap();
+        assert_eq!(app.manifest.unwrap().version, "v1.1.0");
+        let dir = paths.app_dir("cool-app");
+        assert_eq!(fs::read_to_string(dir.join("version.txt")).unwrap(), "two");
+        assert_eq!(read_manifest(&paths, "cool-app").unwrap().asset_pattern, "Cool-*.tar.gz");
+        assert!(!paths.backup("cool-app").exists() && !paths.staging("cool-app").exists());
+        assert!(paths.desktop("cool-app").is_file());
+
+        // A broken download leaves the working install alone.
+        let bad = tmp.0.join("bad.tar.gz");
+        fs::write(&bad, b"not a tarball").unwrap();
+        assert!(update_blocking(&paths, "cool-app", &bad, "v2").is_err());
+        assert_eq!(fs::read_to_string(dir.join("version.txt")).unwrap(), "two");
+        assert_eq!(read_manifest(&paths, "cool-app").unwrap().version, "v1.1.0");
+
+        // Local installs have nothing to update from.
+        install_blocking(&paths, &tarball_with(&tmp, "3", b"x"), "Local App", None).unwrap();
+        assert!(update_blocking(&paths, "local-app", &tarball_with(&tmp, "4", b"y"), "v9").is_err());
+    }
+
+    #[test]
+    fn removal_cleans_menu_entry_icons_manifest_and_leftovers() {
+        let tmp = Tmp::new("clean");
+        let paths = tmp.paths();
+        let src = tmp.0.join("src/coolapp");
+        write(&src.join("coolapp"), b"\x7fELF....");
+        write(&src.join("coolapp.png"), &png(32, 32));
+        let tarball = tmp.0.join("coolapp.tar.gz");
+        assert!(
+            Command::new("tar")
+                .args([
+                    "-czf",
+                    &tarball.display().to_string(),
+                    "-C",
+                    &tmp.0.join("src").display().to_string(),
+                    "coolapp"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        install_blocking(&paths, &tarball, "Coolapp", None).unwrap();
+        write(&paths.staging("coolapp").join("x"), b"x");
+        write(&paths.backup("coolapp").join("x"), b"x");
+        assert!(paths.manifest("coolapp").is_file());
+        remove_in(&paths, "coolapp").unwrap();
+        for gone in [
+            paths.app_dir("coolapp"),
+            paths.staging("coolapp"),
+            paths.backup("coolapp"),
+            paths.desktop("coolapp"),
+            paths.record("coolapp"),
+            paths.png_icons().join("coolapp.png"),
+        ] {
+            assert!(!gone.exists(), "{}", gone.display());
+        }
+        assert!(fs::symlink_metadata(paths.link("coolapp")).is_err());
     }
 
     #[test]
@@ -1133,9 +1389,12 @@ mod tests {
         let tmp = Tmp::new("bad");
         let paths = tmp.paths();
         write(&paths.bin.join("mine"), b"user's own program");
-        assert_eq!(install_blocking(&paths, &tmp.0.join("a.zip"), "x").unwrap_err(), "bad_archive");
-        assert_eq!(install_blocking(&paths, &tmp.0.join("a.tar.gz"), "★").unwrap_err(), "bad_name");
-        assert_eq!(install_blocking(&paths, &tmp.0.join("a.tar.gz"), "mine").unwrap_err(), "bin_conflict");
+        assert_eq!(install_blocking(&paths, &tmp.0.join("a.zip"), "x", None).unwrap_err(), "bad_archive");
+        assert_eq!(install_blocking(&paths, &tmp.0.join("a.tar.gz"), "★", None).unwrap_err(), "bad_name");
+        assert_eq!(
+            install_blocking(&paths, &tmp.0.join("a.tar.gz"), "mine", None).unwrap_err(),
+            "bin_conflict"
+        );
         assert!(fs::read(paths.bin.join("mine")).is_ok());
         assert_eq!(remove_in(&paths, "../x").unwrap_err(), "bad_name");
     }
@@ -1187,7 +1446,7 @@ printf '<svg/>' > usr/share/icons/cool.svg
 ln -s usr/share/icons/cool.svg .DirIcon"#,
         );
 
-        let app = install_blocking(&paths, &file, "Cool App").unwrap();
+        let app = install_blocking(&paths, &file, "Cool App", None).unwrap();
         let dir = paths.app_dir("cool-app");
         assert_eq!(fs::read_link(paths.link("cool-app")).unwrap(), dir.join(APPIMAGE_LAUNCHER));
         assert_ne!(fs::metadata(dir.join("AppRun")).unwrap().permissions().mode() & 0o111, 0);
@@ -1226,7 +1485,7 @@ printf '#!/bin/sh\necho ran\n' > usr/bin/tool
 printf '[Desktop Entry]\nExec=tool\n' > tool.desktop
 printf '\211PNG\r\n\032\n\000\000\000\rIHDR\000\000\000\100\000\000\000\100' > .DirIcon"#,
         );
-        install_blocking(&paths, &file, "Tool").unwrap();
+        install_blocking(&paths, &file, "Tool", None).unwrap();
         let out = Command::new(paths.link("tool")).output().unwrap();
         assert_eq!(out.stdout, b"ran\n");
         assert!(paths.png_icons().join("tool.png").is_file());
@@ -1247,13 +1506,13 @@ printf '\211PNG\r\n\032\n\000\000\000\rIHDR\000\000\000\100\000\000\000\100' > .
             (escape.as_str(), "no_executable"),
         ] {
             mock_appimage(&file, body);
-            let err = install_blocking(&paths, &file, "Bad").unwrap_err();
+            let err = install_blocking(&paths, &file, "Bad", None).unwrap_err();
             assert!(err.starts_with(error), "{body}: {err}");
             assert!(!paths.app_dir("bad").exists() && !paths.root.join(".staging-bad").exists());
             assert!(list_in(&paths).is_empty());
         }
         // An ordinary program renamed to .AppImage is never started.
         write(&file, b"\x7fELF\x02\x01\x01\0\0\0\0\0");
-        assert_eq!(install_blocking(&paths, &file, "Bad").unwrap_err(), "bad_archive");
+        assert_eq!(install_blocking(&paths, &file, "Bad", None).unwrap_err(), "bad_archive");
     }
 }

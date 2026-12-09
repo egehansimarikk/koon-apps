@@ -3,6 +3,7 @@
 //! launcher cards by [`games`].
 
 mod archives;
+mod curated;
 mod games;
 mod maintenance;
 
@@ -27,6 +28,7 @@ use crate::backend::{
 use crate::background;
 use crate::bootc::{self, Engine, SystemImage};
 use crate::certs::{self, Anchor, Browsers};
+use crate::github;
 use crate::launchers::{self, DataSizes, Launcher, Statuses};
 use crate::parsers::{JustRecipe, OstreeStatus};
 use crate::recipes::{self, RECIPES, SecureBootOutcome};
@@ -45,6 +47,8 @@ pub fn rollback_explanation(lang: Lang) -> &'static str {
 pub enum Tab {
     Maintenance,
     Apps,
+    /// Kōon Seçkisi: Kōon's own apps, installed from GitHub Releases.
+    Curated,
 }
 
 /// An action waiting for the user's confirmation.
@@ -186,6 +190,20 @@ pub enum Message {
     CancelArchive,
     InstallArchive,
     RemoveArchiveApp(String),
+    /// "Check for Updates": asks GitHub about every app with a manifest.
+    CheckAppUpdates,
+    AppUpdatesChecked(Result<std::collections::HashMap<String, github::Update>, String>),
+    /// Installs the newer release of the app with this slug over it.
+    UpdateApp(String),
+    /// The newest release of each curated app (same order as `github::CURATED`).
+    CuratedLoaded(Vec<Result<github::Release, String>>),
+    RefreshCurated,
+    /// Installs the curated app at this index of `github::CURATED`.
+    InstallCurated(usize),
+    ReleaseDone {
+        updated: bool,
+        result: Result<archive::Installed, String>,
+    },
     ArchiveDone {
         removed: bool,
         result: Result<Option<archive::Installed>, String>,
@@ -272,6 +290,12 @@ pub struct App {
     archive_pending: Option<(std::path::PathBuf, String)>,
     archive_busy: bool,
     archive_error: Option<String>,
+    /// Newer releases found by the last update check, by slug.
+    updates: std::collections::HashMap<String, github::Update>,
+    updates_checking: bool,
+    /// `None` until the curated releases were asked.
+    curated: Option<Vec<Result<github::Release, String>>>,
+    curated_loading: bool,
 }
 
 impl App {
@@ -336,6 +360,10 @@ impl App {
             archive_pending: None,
             archive_busy: false,
             archive_error: None,
+            updates: std::collections::HashMap::new(),
+            updates_checking: false,
+            curated: None,
+            curated_loading: false,
         };
 
         let boot = Task::batch([
@@ -370,6 +398,8 @@ impl App {
             || self.widevine_busy
             || self.certs_busy
             || self.archive_busy
+            || self.updates_checking
+            || self.curated_loading
         {
             subs.push(iced::time::every(SPINNER_INTERVAL).map(|_| Message::Spin));
         }
@@ -591,6 +621,9 @@ impl App {
                 // Measuring app data takes a while, so only when it is shown.
                 if tab == Tab::Apps && self.launchers.is_none() {
                     return self.load_launchers();
+                }
+                if tab == Tab::Curated && self.curated.is_none() {
+                    return self.load_curated();
                 }
                 Task::none()
             }
@@ -834,7 +867,7 @@ impl App {
                 let Some((path, name)) = self.archive_pending.take() else { return Task::none() };
                 self.archive_busy = true;
                 self.archive_error = None;
-                Task::perform(archive::install(path, name), |result| Message::ArchiveDone {
+                Task::perform(archive::install(path, name, None), |result| Message::ArchiveDone {
                     removed: false,
                     result: result.map(Some),
                 })
@@ -851,7 +884,7 @@ impl App {
                     .flatten()
                     .find(|a| a.slug == slug)
                     .map_or_else(|| slug.clone(), |a| a.name.clone());
-                let app = archive::Installed { slug: slug.clone(), name };
+                let app = archive::Installed { slug: slug.clone(), name, manifest: None };
                 Task::perform(archive::remove(slug), move |result| Message::ArchiveDone {
                     removed: true,
                     result: result.map(|()| Some(app)),
@@ -868,6 +901,102 @@ impl App {
                     }
                     Err(err) => {
                         tracing::warn!("Archive installer: {err}");
+                        self.archive_error = Some(self.archive_error_text(&err));
+                    }
+                }
+                Task::perform(archive::list(), Message::ArchivesLoaded)
+            }
+            Message::CheckAppUpdates => {
+                if self.updates_checking || self.archive_busy {
+                    return Task::none();
+                }
+                self.updates_checking = true;
+                self.archive_error = None;
+                let apps = self.archive_apps.clone().unwrap_or_default();
+                Task::perform(github::check_updates(apps), Message::AppUpdatesChecked)
+            }
+            Message::AppUpdatesChecked(result) => {
+                self.updates_checking = false;
+                match result {
+                    Ok(found) => {
+                        let key = if found.is_empty() {
+                            "hub.archive.up_to_date"
+                        } else {
+                            "hub.archive.updates_found"
+                        };
+                        let count = found.len().to_string();
+                        self.notice = Some((BadgeKind::Ok, self.lang.tf(key, &[("count", &count)])));
+                        self.updates = found;
+                    }
+                    Err(err) => {
+                        tracing::warn!("Update check: {err}");
+                        self.archive_error = Some(self.archive_error_text(&err));
+                    }
+                }
+                Task::none()
+            }
+            Message::UpdateApp(slug) => {
+                if self.archive_busy {
+                    return Task::none();
+                }
+                let Some(update) = self.updates.get(&slug).cloned() else { return Task::none() };
+                self.archive_busy = true;
+                self.archive_error = None;
+                Task::perform(github::apply_update(slug, update), |result| Message::ReleaseDone {
+                    updated: true,
+                    result,
+                })
+            }
+            Message::RefreshCurated => self.load_curated(),
+            Message::CuratedLoaded(releases) => {
+                self.curated_loading = false;
+                // An installed curated app with a newer release gets its "Update" badge.
+                for (&(_, repo), release) in github::CURATED.iter().zip(&releases) {
+                    let Ok(release) = release else { continue };
+                    for app in self.archive_apps.iter().flatten() {
+                        let Some(manifest) =
+                            app.manifest.as_ref().filter(|m| m.repo == repo && m.checkable())
+                        else {
+                            continue;
+                        };
+                        match github::update_for(manifest, release) {
+                            Some(update) => self.updates.insert(app.slug.clone(), update),
+                            None => self.updates.remove(&app.slug),
+                        };
+                    }
+                }
+                self.curated = Some(releases);
+                Task::none()
+            }
+            Message::InstallCurated(index) => {
+                if self.archive_busy {
+                    return Task::none();
+                }
+                let (Some(&(name, repo)), Some(Ok(release))) =
+                    (github::CURATED.get(index), self.curated.as_ref().and_then(|c| c.get(index)))
+                else {
+                    return Task::none();
+                };
+                self.archive_busy = true;
+                self.archive_error = None;
+                let (name, repo, release) = (name.to_owned(), repo.to_owned(), release.clone());
+                Task::perform(github::install_release(repo, name, release), |result| Message::ReleaseDone {
+                    updated: false,
+                    result,
+                })
+            }
+            Message::ReleaseDone { updated, result } => {
+                self.archive_busy = false;
+                match result {
+                    Ok(app) => {
+                        self.updates.remove(&app.slug);
+                        let key =
+                            if updated { "hub.archive.update_done" } else { "hub.archive.install_done" };
+                        self.notice =
+                            Some((BadgeKind::Ok, self.lang.tf(key, &[("name", app.name.as_str())])));
+                    }
+                    Err(err) => {
+                        tracing::warn!("Release installer: {err}");
                         self.archive_error = Some(self.archive_error_text(&err));
                     }
                 }
@@ -1041,6 +1170,7 @@ impl App {
             &[
                 (Tab::Maintenance, self.lang.t("hub.main.system_maintenance")),
                 (Tab::Apps, self.lang.t("hub.main.apps_gaming")),
+                (Tab::Curated, self.lang.t("hub.curated.tab")),
             ],
             Some(self.tab),
             true,
@@ -1060,6 +1190,7 @@ impl App {
                 .push(self.widevine_card())
                 .push(self.certs_card())
                 .push(self.archive_card()),
+            Tab::Curated => page.push(self.curated_card()),
         };
 
         let base = scrollable(container(page).padding(spacing::XL).width(Length::Fill))
@@ -1304,6 +1435,23 @@ impl App {
         }
     }
 
+    fn load_curated(&mut self) -> Task<Message> {
+        if self.curated_loading {
+            return Task::none();
+        }
+        self.curated_loading = true;
+        Task::perform(
+            async {
+                let mut out = Vec::new();
+                for (_, repo) in github::CURATED {
+                    out.push(github::latest(repo).await);
+                }
+                out
+            },
+            Message::CuratedLoaded,
+        )
+    }
+
     fn archive_error_text(&self, err: &str) -> String {
         let key = match err.split(':').next().unwrap_or_default() {
             "no_tar" => Some("hub.archive.no_tar"),
@@ -1311,6 +1459,9 @@ impl App {
             "bad_archive" => Some("hub.archive.bad_archive"),
             "no_executable" => Some("hub.archive.no_executable"),
             "bin_conflict" => Some("hub.archive.bin_conflict"),
+            "no_release" => Some("hub.archive.no_release"),
+            "no_asset" => Some("hub.archive.no_asset"),
+            "download_failed" => Some("hub.archive.download_failed"),
             _ => None,
         };
         match key {
