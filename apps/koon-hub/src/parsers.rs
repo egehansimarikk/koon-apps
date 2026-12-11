@@ -210,6 +210,17 @@ pub fn parse_flatpak_updates(output: &str) -> Vec<String> {
     ids
 }
 
+/// The sum of the second column of `flatpak remote-ls --updates
+/// --columns=application,download-size`; `None` if no line has a size.
+pub fn flatpak_download_size(output: &str) -> Option<u64> {
+    let sizes: Vec<u64> = output
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(_, size)| crate::transfer::parse_size(size))
+        .collect();
+    (!sizes.is_empty()).then(|| sizes.iter().sum())
+}
+
 /// Parses `rpm -q --queryformat '%{NAME}\n' <pkgs…>` and returns which of
 /// `wanted` are installed.
 pub fn parse_rpm_installed<'a>(output: &str, wanted: &[&'a str]) -> Vec<&'a str> {
@@ -467,5 +478,13 @@ undocumented:
         assert_eq!(recipes[0].doc.as_deref(), Some("Install and configure the Kōon gaming stack"));
         assert_eq!(recipes[1].doc.as_deref(), Some("Enable proprietary codecs (RPM Fusion + ffmpeg-full)"));
         assert_eq!(recipes[3].doc, None);
+    }
+
+    #[test]
+    fn flatpak_sizes() {
+        let out = "org.gnome.Platform\t352.4\u{a0}MB\ncom.valvesoftware.Steam\t12.0\u{a0}MB\n";
+        assert_eq!(flatpak_download_size(out), Some(364_400_000));
+        assert_eq!(parse_flatpak_updates(out), ["org.gnome.Platform", "com.valvesoftware.Steam"]);
+        assert_eq!(flatpak_download_size("org.a.B\n"), None);
     }
 }

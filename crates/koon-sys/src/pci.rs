@@ -8,6 +8,20 @@ const NVIDIA_VENDOR: &str = "0x10de";
 /// PCI base class of display controllers.
 const DISPLAY_CLASS: &str = "0x03";
 
+/// First device ID of Turing (GTX 16, RTX 20), the oldest generation NVIDIA's
+/// open kernel modules support.
+const FIRST_TURING_ID: u16 = 0x1e00;
+
+/// `true` if the system's NVIDIA cards are all older than Turing, so the open
+/// NVIDIA driver of the system image supports none of them.
+pub fn only_legacy_nvidia(devices: &[PathBuf]) -> bool {
+    let id = |dev: &PathBuf| {
+        let text = std::fs::read_to_string(dev.join("device")).ok()?;
+        u16::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
+    };
+    !devices.is_empty() && devices.iter().all(|dev| id(dev).is_some_and(|id| id < FIRST_TURING_ID))
+}
+
 /// PCI device directories under `root` of NVIDIA display controllers.
 pub fn nvidia_display_devices(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
@@ -63,6 +77,12 @@ mod tests {
         assert_eq!(found, std::slice::from_ref(&gpu));
         assert!(all_suspended(&found));
         assert!(!all_suspended(&[]));
+        assert!(!only_legacy_nvidia(&found), "unknown device ID");
+        for (id, legacy) in [("0x1c03", true), ("0x1d81", true), ("0x1e04", false), ("0x2d19", false)] {
+            std::fs::write(gpu.join("device"), format!("{id}\n")).unwrap();
+            assert_eq!(only_legacy_nvidia(&found), legacy, "{id}");
+        }
+        assert!(!only_legacy_nvidia(&[]));
         assert_eq!(driver_name(&gpu).as_deref(), Some("vfio-pci"));
         std::fs::remove_dir_all(&root).unwrap();
     }

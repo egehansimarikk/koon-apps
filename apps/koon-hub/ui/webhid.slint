@@ -1,0 +1,61 @@
+// `koon-hub --webhid-access`: may this session use a WebHID device?
+
+import { Banner, Body, Button, ButtonStyle, Caption, Kind, Page, Theme, Title, Tr } from "@koon/koon.slint";
+
+export global Access {
+    in property <string> device;
+    // 0 asking, 1 waiting for the password, 2 granted.
+    in property <int> phase;
+    in property <bool> usable;
+    in property <string> status;
+    in property <Kind> status-kind;
+    callback allow();
+    callback close();
+}
+
+export component WebhidWindow inherits Window {
+    title: "Kōon Hub — " + Tr.t("hub.webhid.device_access");
+    preferred-width: 560px;
+    preferred-height: 420px;
+    min-width: 460px;
+    min-height: 360px;
+    background: Theme.background;
+    default-font-size: 14px;
+
+    Page {
+        content-width: 640px;
+        Title {
+            text: Access.phase == 2 ? Tr.t("hub.webhid.access_granted")
+                : Tr.t("hub.webhid.allow_access_to_this_device");
+        }
+        Body { text: Access.device; font-weight: 600; }
+        if Access.phase < 2: Body { text: Tr.t("hub.webhid.website_in_koon_browser_could"); }
+        if Access.phase < 2: Caption { text: Tr.t("hub.webhid.programs_running_in_your_session"); }
+        if Access.phase == 1: Caption { text: Tr.t("hub.webhid.waiting_for_password"); color: Theme.primary; }
+        if Access.phase == 2: Body {
+            text: Access.usable ? Tr.t("hub.webhid.go_back_to_browser_and")
+                : Tr.t("hub.webhid.unplug_device_and_plug_it");
+        }
+        if Access.status != "": Banner { text: Access.status; kind: Access.status-kind; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            if Access.phase < 2: Button {
+                text: Tr.t("common.cancel");
+                style: ButtonStyle.plain;
+                enabled: Access.phase == 0;
+                clicked => { Access.close(); }
+            }
+            if Access.phase < 2: Button {
+                text: Tr.t("hub.webhid.allow_access");
+                enabled: Access.phase == 0;
+                busy: Access.phase == 1;
+                clicked => { Access.allow(); }
+            }
+            if Access.phase == 2: Button {
+                text: Tr.t("common.close");
+                clicked => { Access.close(); }
+            }
+        }
+    }
+}

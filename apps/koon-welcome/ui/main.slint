@@ -1,0 +1,150 @@
+// Kōon Welcome: a system overview and quick setup cards.
+
+import {
+    Act, ActButton, Banner, Caption, Card, Center, Icons, Item, ItemGrid, Kind, Log, LogRow, LogView, Page,
+    PreferenceButtons, Preferences, Stat, Theme, Title, Toggle, Tr
+} from "@koon/koon.slint";
+
+export { Act, Item, Kind, LogRow, LogView, Preferences, Theme, Tr }
+
+export global Welcome {
+    in property <string> os;
+    in property <string> kernel;
+    in property <string> cpu;
+    in property <string> gpu;
+    in property <string> memory;
+    // Kōon DSP, gaming tools, graphics check, updates.
+    in property <[Item]> cards;
+    // A button's or switch's id; the app knows what it stands for.
+    callback act(id: int);
+
+    // GitHub, Kreosus, Ko-fi.
+    in property <string> support;
+    in property <[Act]> links;
+
+    in property <Act> startup;
+    in property <bool> show-on-startup;
+
+    in property <string> notice;
+    in property <Kind> notice-kind;
+    in property <int> notice-close;
+
+    in property <bool> has-log;
+    in property <LogView> log;
+    in property <[LogRow]> lines;
+}
+
+component Facts inherits VerticalLayout {
+    spacing: 16px;
+    HorizontalLayout {
+        spacing: 24px;
+        Stat { label: Tr.t("welcome.os"); value: Welcome.os; icon: Icons.system; horizontal-stretch: 2; }
+        Stat { label: Tr.t("welcome.kernel"); value: Welcome.kernel; icon: Icons.tune; horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 24px;
+        Stat { label: Tr.t("welcome.cpu"); value: Welcome.cpu; icon: Icons.chip; horizontal-stretch: 2; }
+        Stat { label: Tr.t("welcome.memory"); value: Welcome.memory; icon: Icons.memory; horizontal-stretch: 1; }
+    }
+    Stat { label: Tr.t("welcome.gpu"); value: Welcome.gpu; icon: Icons.video; }
+}
+
+export component WelcomeWindow inherits Window {
+    title: Tr.t("welcome.window_title");
+    preferred-width: 880px;
+    preferred-height: 780px;
+    min-width: 600px;
+    min-height: 480px;
+    background: Theme.background;
+    default-font-size: 14px;
+
+    VerticalLayout {
+        // Header.
+        HorizontalLayout {
+            padding: 24px;
+            padding-bottom: 8px;
+            spacing: 16px;
+            Center {
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 24px;
+                    background: Theme.primary-container;
+                    Image {
+                        source: Icons.system;
+                        width: 26px;
+                        height: 26px;
+                        colorize: Theme.primary;
+                        accessible-role: none;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                Title { text: Tr.t("welcome.window_title"); }
+                Caption { text: Tr.t("welcome.intro"); }
+            }
+            PreferenceButtons { }
+        }
+        if Welcome.notice != "": HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 8px;
+            Banner {
+                text: Welcome.notice;
+                kind: Welcome.notice-kind;
+                dismissable: true;
+                dismissed => { Welcome.act(Welcome.notice-close); }
+            }
+        }
+        Page {
+            vertical-stretch: 1;
+            content-width: 920px;
+            Card {
+                title: Tr.t("welcome.overview");
+                icon: Icons.system;
+                Facts { }
+            }
+            Card {
+                title: Tr.t("welcome.quick_setup");
+                icon: Icons.tools;
+                ItemGrid { items: Welcome.cards; act(id) => { Welcome.act(id); } }
+                if Welcome.has-log: Log {
+                    view: Welcome.log;
+                    lines: Welcome.lines;
+                    act(id) => { Welcome.act(id); }
+                }
+            }
+        }
+        // Footer.
+        Rectangle {
+            background: Theme.surface;
+            HorizontalLayout {
+                padding: 16px;
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 12px;
+                Caption { text: Welcome.support; vertical-alignment: center; }
+                for link in Welcome.links: Center {
+                    ActButton { act: link; act-pressed(id) => { Welcome.act(id); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Caption {
+                    text: Welcome.startup.label;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+                Center {
+                    Toggle {
+                        label: Welcome.startup.label;
+                        checked: Welcome.show-on-startup;
+                        enabled: Welcome.startup.enabled;
+                        toggled => { Welcome.act(Welcome.startup.id); }
+                    }
+                }
+            }
+        }
+    }
+}

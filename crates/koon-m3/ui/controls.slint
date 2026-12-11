@@ -1,0 +1,922 @@
+import { Icons, Kind, Preferences, Theme, Tr } from "theme.slint";
+export { Icons, Kind, Preferences, Theme, Tr }
+
+// --- text ---
+
+export component Title inherits Text {
+    color: Theme.text;
+    font-size: 24px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+export component Heading inherits Text {
+    color: Theme.text;
+    font-size: 16px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+export component Body inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+    wrap: word-wrap;
+}
+
+export component Caption inherits Text {
+    color: Theme.text-muted;
+    font-size: 12.5px;
+    wrap: word-wrap;
+}
+
+export component Icon inherits Image {
+    in property <length> size: 20px;
+    width: self.size;
+    height: self.size;
+    colorize: Theme.text-muted;
+    image-fit: contain;
+    accessible-role: none;
+}
+
+// Three dots taking turns. It redraws four times a second, not every frame.
+export component Dots inherits Rectangle {
+    in property <color> tint: Theme.primary;
+    property <int> active: 0;
+    width: 22px;
+    height: 6px;
+    Timer {
+        interval: 260ms;
+        running: root.visible;
+        triggered => { root.active = mod(root.active + 1, 3); }
+    }
+    for i in 3: Rectangle {
+        x: i * 8px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: root.active == i ? root.tint : root.tint.with-alpha(0.3);
+    }
+}
+
+// --- buttons ---
+
+export enum ButtonStyle { filled, tonal, outlined, plain, danger }
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <ButtonStyle> style: ButtonStyle.filled;
+    in property <bool> enabled: true;
+    in property <bool> busy: false;
+    callback clicked();
+
+    property <bool> active: root.enabled && !root.busy;
+    property <color> base:
+        root.style == ButtonStyle.filled ? Theme.primary
+        : root.style == ButtonStyle.danger ? Theme.danger
+        : root.style == ButtonStyle.tonal ? Theme.primary-container
+        : Theme.surface-high.with-alpha(0);
+    property <color> ink:
+        root.style == ButtonStyle.filled ? Theme.on-primary
+        : root.style == ButtonStyle.danger ? Theme.on-danger
+        : root.style == ButtonStyle.tonal ? Theme.text
+        : Theme.primary;
+    property <color> disabled-ink: Theme.text-muted.with-alpha(0.6);
+
+    height: 40px;
+    min-width: layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 20px;
+    border-width: focus.has-focus ? 2px : root.style == ButtonStyle.outlined ? 1px : 0px;
+    border-color: focus.has-focus ? Theme.text : Theme.outline;
+    background: !root.active
+        ? (root.style == ButtonStyle.plain || root.style == ButtonStyle.outlined ? transparent : Theme.surface-highest)
+        : root.base;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.active;
+    accessible-action-default => { if (root.active) { root.clicked(); } }
+
+    // The state layer: hover and press tint the whole button.
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: root.ink;
+        opacity: !root.active ? 0 : touch.pressed ? 0.16 : touch.has-hover ? 0.08 : 0;
+        animate opacity { duration: Theme.fast; }
+    }
+    layout := HorizontalLayout {
+        padding-left: root.icon.width > 0 && !root.busy ? 16px : 20px;
+        padding-right: 20px;
+        spacing: 8px;
+        alignment: center;
+        if root.busy: VerticalLayout {
+            alignment: center;
+            Dots { tint: root.disabled-ink; }
+        }
+        if !root.busy && root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.icon;
+                size: 18px;
+                colorize: root.active ? root.ink : root.disabled-ink;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.active ? root.ink : root.disabled-ink;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    focus := FocusScope {
+        enabled: root.active;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.active;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.primary;
+    background: touch.pressed ? Theme.surface-highest : touch.has-hover ? Theme.surface-high : transparent;
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Icon { source: root.icon; size: 20px; }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback toggled(on: bool);
+    width: 52px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: focus.has-focus || !root.checked ? 2px : 0px;
+    border-color: focus.has-focus ? Theme.text : Theme.text-muted.with-alpha(root.enabled ? 1 : 0.4);
+    background: root.checked
+        ? (root.enabled ? Theme.primary : Theme.primary-container)
+        : Theme.surface-highest;
+    animate background { duration: Theme.fast; }
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.toggled(!root.checked); } }
+    Rectangle {
+        width: root.checked ? 24px : 16px;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.checked ? root.width - self.width - 4px : 8px;
+        background: root.checked ? Theme.on-primary : Theme.text-muted.with-alpha(root.enabled ? 1 : 0.4);
+        animate x, width { duration: Theme.fast; easing: ease-out; }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.toggled(!root.checked);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> label;
+    callback edited(text: string);
+    callback accepted();
+    height: 44px;
+    border-radius: Theme.radius-small;
+    background: Theme.surface-highest;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.primary : Theme.outline;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        input := TextInput {
+            color: Theme.text;
+            font-size: 14px;
+            single-line: true;
+            vertical-alignment: center;
+            selection-background-color: Theme.primary;
+            selection-foreground-color: Theme.on-primary;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+// --- status ---
+
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <Kind> kind;
+    in property <bool> busy: false;
+    property <color> tint: Theme.kind-color(root.kind);
+    height: 26px;
+    horizontal-stretch: 0;
+    border-radius: 13px;
+    background: root.tint.mix(Theme.surface, 0.16);
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 7px;
+        alignment: center;
+        if root.busy: VerticalLayout {
+            alignment: center;
+            Dots { tint: root.tint; }
+        }
+        Text {
+            text: root.text;
+            color: root.tint;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A message across the page; `action` adds a button.
+export component Banner inherits Rectangle {
+    in property <string> text;
+    in property <Kind> kind;
+    in property <bool> dismissable: false;
+    callback dismissed();
+    property <color> tint: Theme.kind-color(root.kind);
+    border-radius: Theme.radius-item;
+    background: root.tint.mix(Theme.surface, 0.14);
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.for-kind(root.kind); colorize: root.tint; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Body { text: root.text; }
+        }
+        if root.dismissable: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.close;
+                label: Tr.t("common.close");
+                clicked => { root.dismissed(); }
+            }
+        }
+    }
+}
+
+export component ProgressBar inherits Rectangle {
+    // From 0 to 1.
+    in property <float> value;
+    // Nothing is known about how much is left.
+    in property <bool> indeterminate: false;
+    in property <color> tint: Theme.primary;
+    property <int> step: 0;
+    height: 10px;
+    border-radius: 5px;
+    background: Theme.surface-highest;
+    accessible-role: progress-indicator;
+    accessible-value: round(root.value * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    Timer {
+        interval: 350ms;
+        running: root.indeterminate && root.visible;
+        triggered => { root.step = mod(root.step + 1, 5); }
+    }
+    Rectangle {
+        x: root.indeterminate ? root.width * root.step / 5 : 0px;
+        width: root.indeterminate ? root.width / 5
+            : root.value <= 0 ? 0px : max(root.height, root.width * min(1, root.value));
+        height: parent.height;
+        border-radius: 5px;
+        background: root.tint;
+        animate width, x { duration: 300ms; easing: ease-out; }
+    }
+}
+
+// --- containers ---
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    in property <image> icon;
+    in property <string> badge;
+    in property <Kind> badge-kind;
+    in property <bool> badge-busy: false;
+    background: Theme.surface;
+    border-radius: Theme.radius-card;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        if root.title != "": HorizontalLayout {
+            spacing: 12px;
+            if root.icon.width > 0: VerticalLayout {
+                alignment: center;
+                Icon { source: root.icon; size: 22px; colorize: Theme.primary; }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Heading { text: root.title; }
+            }
+            if root.badge != "": VerticalLayout {
+                alignment: center;
+                Badge { text: root.badge; kind: root.badge-kind; busy: root.badge-busy; }
+            }
+        }
+        @children
+    }
+}
+
+// A tonal tile inside a card.
+export component Tile inherits Rectangle {
+    in property <length> inset: 14px;
+    background: Theme.surface-high;
+    border-radius: Theme.radius-item;
+    VerticalLayout {
+        padding: root.inset;
+        padding-left: 16px;
+        padding-right: 16px;
+        @children
+    }
+}
+
+// Name and detail on the left, anything on the right.
+export component ListRow inherits Tile {
+    in property <string> name;
+    in property <string> detail;
+    in property <string> extra;
+    in property <Kind> extra-kind;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Body { text: root.name; font-weight: 500; }
+            if root.detail != "": Caption { text: root.detail; }
+            if root.extra != "": Caption { text: root.extra; color: Theme.kind-color(root.extra-kind); }
+        }
+        @children
+    }
+}
+
+export component Center inherits VerticalLayout {
+    alignment: center;
+    horizontal-stretch: 0;
+    @children
+}
+
+// A scrolling page. Its content keeps a readable width on wide windows.
+export component Page inherits Rectangle {
+    in property <length> content-width: 1000px;
+    public function scroll-to-top() { flick.content-y = 0px; }
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        interactive: false;
+        content-height: content.preferred-height;
+        content := HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: min(flick.width, root.content-width);
+                padding: 24px;
+                spacing: 16px;
+                alignment: start;
+                @children
+            }
+        }
+    }
+    bar := Rectangle {
+        property <float> ratio: flick.height / max(1px, flick.content-height);
+        visible: self.ratio < 0.999;
+        x: parent.width - 10px;
+        width: 10px;
+        property <length> travel: root.height - thumb.height;
+        property <length> range: flick.content-height - flick.height;
+        thumb := Rectangle {
+            x: 3px;
+            width: 5px;
+            height: max(36px, root.height * bar.ratio);
+            y: bar.range <= 0px ? 0px : bar.travel * (-flick.content-y / bar.range);
+            border-radius: 2.5px;
+            background: Theme.text-muted.with-alpha(drag.pressed ? 0.8 : drag.has-hover ? 0.6 : 0.35);
+        }
+        drag := TouchArea {
+            property <length> start;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) { self.start = flick.content-y; }
+            }
+            moved => {
+                flick.content-y = clamp(
+                    self.start - (self.mouse-y - self.pressed-y) / bar.travel * bar.range,
+                    -bar.range, 0px);
+            }
+        }
+    }
+}
+
+export component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <string> message;
+    in property <string> accept;
+    in property <bool> dangerous: false;
+    callback accepted();
+    callback dismissed();
+    background: #000000a0;
+    // Keeps clicks and keys from the page below.
+    TouchArea { clicked => { root.dismissed(); } }
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismissed();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    init => { scope.focus(); }
+    Rectangle {
+        width: min(480px, root.width - 48px);
+        height: min(box.preferred-height, root.height - 48px);
+        border-radius: 28px;
+        background: Theme.surface-high;
+        TouchArea { }
+        box := VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            accessible-role: groupbox;
+            accessible-label: root.title;
+            Title { text: root.title; font-size: 20px; }
+            Body { text: root.message; color: Theme.text-muted; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button {
+                    text: Tr.t("common.cancel");
+                    style: ButtonStyle.plain;
+                    clicked => { root.dismissed(); }
+                }
+                Button {
+                    text: root.accept;
+                    style: root.dangerous ? ButtonStyle.danger : ButtonStyle.filled;
+                    clicked => { root.accepted(); }
+                }
+            }
+        }
+    }
+}
+
+// --- log drawer ---
+
+export struct LogRow { text: string, kind: Kind }
+
+export component LogDrawer inherits VerticalLayout {
+    in property <string> summary;
+    in property <string> hidden-note;
+    in property <string> last-line;
+    in property <bool> open;
+    in property <[LogRow]> lines;
+    in property <bool> clearable: true;
+    in property <string> clear-label: Tr.t("hub.log.clear");
+    callback toggled();
+    callback cleared();
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: root.summary;
+            icon: root.open ? Icons.collapse : Icons.expand;
+            style: ButtonStyle.plain;
+            clicked => { root.toggled(); }
+        }
+        Text {
+            text: root.open ? "" : root.last-line;
+            color: Theme.text-muted;
+            font-size: 12px;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+        }
+        if root.clearable && root.open && root.lines.length > 0: Button {
+            text: root.clear-label;
+            style: ButtonStyle.plain;
+            clicked => { root.cleared(); }
+        }
+    }
+    if root.open: Rectangle {
+        height: 220px;
+        border-radius: Theme.radius-item;
+        background: Theme.surface-lowest;
+        list := Flickable {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            height: parent.height - 20px;
+            interactive: false;
+            content-height: max(rows.preferred-height, self.height);
+            // Follow the output unless the user scrolled up.
+            property <length> content: rows.preferred-height;
+            property <bool> follow: true;
+            changed content => {
+                if (self.follow) { self.content-y = min(0px, self.height - self.content); }
+            }
+            init => { self.content-y = min(0px, self.height - self.content); }
+            flicked => { self.follow = self.content-y <= self.height - self.content + 24px; }
+            rows := VerticalLayout {
+                alignment: start;
+                if root.hidden-note != "": Caption { text: root.hidden-note; }
+                if root.lines.length == 0: Caption { text: Tr.t("hub.log.empty"); }
+                for line in root.lines: Text {
+                    text: line.text;
+                    color: line.kind == Kind.idle ? Theme.text-muted : Theme.kind-color(line.kind);
+                    font-family: "monospace";
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// --- navigation ---
+
+export component RailItem inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> selected;
+    callback clicked();
+    height: 64px;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 56px;
+                height: 32px;
+                border-radius: 16px;
+                border-width: focus.has-focus ? 2px : 0px;
+                border-color: Theme.primary;
+                background: root.selected ? Theme.primary-container
+                    : touch.has-hover ? Theme.surface-highest : transparent;
+                animate background { duration: Theme.fast; }
+                Icon {
+                    source: root.icon;
+                    size: 22px;
+                    colorize: root.selected ? Theme.primary : Theme.text-muted;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.selected ? Theme.text : Theme.text-muted;
+            font-size: 12px;
+            font-weight: root.selected ? 600 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Light, dark or like the system; and the language.
+export component PreferenceButtons inherits HorizontalLayout {
+    // Opens the menu above the buttons (for the bottom of a window).
+    in property <bool> menu-above: false;
+    spacing: 4px;
+    alignment: center;
+    IconButton {
+        icon: Theme.appearance == 1 ? Icons.light : Theme.appearance == 2 ? Icons.dark : Icons.auto;
+        label: Theme.appearance == 1 ? Tr.t("ui.appearance_light")
+            : Theme.appearance == 2 ? Tr.t("ui.appearance_dark") : Tr.t("ui.appearance_system");
+        clicked => { Preferences.next-appearance(); }
+    }
+    Rectangle {
+        width: 40px;
+        IconButton {
+            icon: Icons.language;
+            label: Tr.t("ui.language");
+            clicked => { menu.show(); }
+        }
+        menu := PopupWindow {
+            x: root.menu-above ? 0px : 40px - self.width;
+            y: root.menu-above ? -self.height - 4px : 44px;
+            width: 180px;
+            height: 7 * 40px + 16px;
+            Rectangle {
+                border-radius: Theme.radius-item;
+                border-width: 1px;
+                border-color: Theme.outline;
+                background: Theme.surface-high;
+                VerticalLayout {
+                    padding: 8px;
+                    for name[index] in Preferences.languages: Rectangle {
+                        height: 40px;
+                        border-radius: Theme.radius-small;
+                        background: area.has-hover ? Theme.surface-highest : transparent;
+                        accessible-role: button;
+                        accessible-label: name;
+                        accessible-action-default => { Preferences.choose-language(index); }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Body {
+                                text: name;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                accessible-role: none;
+                            }
+                            if index == Preferences.language: Center {
+                                Icon { source: Icons.check; size: 18px; colorize: Theme.primary; }
+                            }
+                        }
+                        area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Preferences.choose-language(index); menu.close(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- data-driven rows ---
+
+// A button the app describes: `id` comes back through `act`. An empty label
+// hides it.
+export struct Act {
+    label: string,
+    id: int,
+    style: ButtonStyle,
+    enabled: bool,
+    busy: bool,
+}
+
+export struct Item {
+    name: string,
+    detail: string,
+    extra: string,
+    extra-kind: Kind,
+    badge: string,
+    badge-kind: Kind,
+    badge-busy: bool,
+    // An `Icons.named` name; empty for none.
+    icon: string,
+    a: Act,
+    b: Act,
+    // A switch, when its label is set; `checked` is its state.
+    toggle: Act,
+    checked: bool,
+}
+
+export component ActButton inherits Button {
+    in property <Act> act;
+    callback act-pressed(id: int);
+    visible: root.act.label != "";
+    text: root.act.label;
+    style: root.act.style;
+    enabled: root.act.enabled;
+    busy: root.act.busy;
+    clicked => { root.act-pressed(root.act.id); }
+}
+
+component ItemText inherits VerticalLayout {
+    in property <Item> item;
+    in property <bool> badge-here: false;
+    alignment: center;
+    spacing: 3px;
+    horizontal-stretch: 1;
+    HorizontalLayout {
+        spacing: 8px;
+        Body { text: root.item.name; font-weight: 600; horizontal-stretch: 1; }
+        if root.badge-here && root.item.badge != "": Center {
+            Badge { text: root.item.badge; kind: root.item.badge-kind; busy: root.item.badge-busy; }
+        }
+    }
+    if root.item.detail != "": Caption { text: root.item.detail; }
+    if root.item.extra != "": Caption { text: root.item.extra; color: Theme.kind-color(root.item.extra-kind); }
+}
+
+// A row: icon, name and details, then badge, buttons and switch.
+export component ItemRow inherits Tile {
+    in property <Item> item;
+    callback act(id: int);
+    HorizontalLayout {
+        spacing: 12px;
+        if root.item.icon != "": Center {
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: Theme.primary-container;
+                Icon { source: Icons.named(root.item.icon); size: 20px; colorize: Theme.primary; }
+            }
+        }
+        ItemText { item: root.item; }
+        if root.item.badge != "": Center {
+            Badge { text: root.item.badge; kind: root.item.badge-kind; busy: root.item.badge-busy; }
+        }
+        if root.item.a.label != "": Center {
+            ActButton { act: root.item.a; act-pressed(id) => { root.act(id); } }
+        }
+        if root.item.b.label != "": Center {
+            ActButton { act: root.item.b; act-pressed(id) => { root.act(id); } }
+        }
+        if root.item.toggle.label != "": Center {
+            Toggle {
+                checked: root.item.checked;
+                enabled: root.item.toggle.enabled;
+                label: root.item.toggle.label;
+                toggled => { root.act(root.item.toggle.id); }
+            }
+        }
+    }
+}
+
+// A tile for grids: text on top, buttons at the bottom.
+export component ItemTile inherits Rectangle {
+    in property <Item> item;
+    callback act(id: int);
+    background: Theme.surface-high;
+    border-radius: Theme.radius-item;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
+            if root.item.icon != "": VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 18px;
+                    background: Theme.primary-container;
+                    Icon { source: Icons.named(root.item.icon); size: 20px; colorize: Theme.primary; }
+                }
+            }
+            ItemText { item: root.item; badge-here: true; alignment: start; }
+        }
+        // Pushes the buttons of shorter tiles to the bottom.
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            if root.item.b.label != "": ActButton { act: root.item.b; act-pressed(id) => { root.act(id); } }
+            if root.item.a.label != "": ActButton { act: root.item.a; act-pressed(id) => { root.act(id); } }
+            if root.item.toggle.label != "": Center {
+                Toggle {
+                    checked: root.item.checked;
+                    enabled: root.item.toggle.enabled;
+                    label: root.item.toggle.label;
+                    toggled => { root.act(root.item.toggle.id); }
+                }
+            }
+        }
+    }
+}
+
+// Tiles two by two.
+export component ItemGrid inherits VerticalLayout {
+    in property <[Item]> items;
+    callback act(id: int);
+    spacing: 12px;
+    for row in ceil(root.items.length / 2): HorizontalLayout {
+        spacing: 12px;
+        // The same preferred width and stretch make both columns equal.
+        ItemTile {
+            item: root.items[row * 2];
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            act(id) => { root.act(id); }
+        }
+        if row * 2 + 1 < root.items.length: ItemTile {
+            item: root.items[row * 2 + 1];
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            act(id) => { root.act(id); }
+        }
+        if row * 2 + 1 >= root.items.length: Rectangle { preferred-width: 0px; horizontal-stretch: 1; }
+    }
+}
+
+export component ItemList inherits VerticalLayout {
+    in property <[Item]> items;
+    callback act(id: int);
+    spacing: 8px;
+    for item in root.items: ItemRow { item: item; act(id) => { root.act(id); } }
+}
+
+// The state of a log drawer; its lines are a model of their own.
+export struct LogView {
+    summary: string,
+    hidden-note: string,
+    last-line: string,
+    open: bool,
+    toggle: int,
+    clear: int,
+}
+
+export component Log inherits LogDrawer {
+    in property <LogView> view;
+    callback act(id: int);
+    summary: root.view.summary;
+    hidden-note: root.view.hidden-note;
+    last-line: root.view.last-line;
+    open: root.view.open;
+    toggled => { root.act(root.view.toggle); }
+    cleared => { root.act(root.view.clear); }
+}
+
+// A statistic in large type.
+export component Stat inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <image> icon;
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 6px;
+        Center { Icon { source: root.icon; size: 16px; } }
+        Caption { text: root.label; horizontal-stretch: 1; }
+    }
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: 22px;
+        font-weight: 600;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: root.label + ": " + root.value;
+    }
+}

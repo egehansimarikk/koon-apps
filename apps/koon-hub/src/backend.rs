@@ -7,10 +7,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use futures::{Stream, StreamExt};
+use koon_sys::LogStream;
 pub use koon_sys::{CmdEvent, CommandSpec, Output, elevate, run_ok, stream_command};
 use koon_sys::{SysError, config_dir, remove_file, run, spawn_detached, which, write_file};
-use koon_ui::LogStream;
 use tracing::debug;
 
 use crate::bootc::{self, SystemImage};
@@ -70,13 +69,7 @@ impl Tools {
     }
 }
 
-/// Subscription builder: streams a job's output tagged with its id.
-pub fn job_stream(data: &(u64, CommandSpec)) -> impl Stream<Item = (u64, CmdEvent)> + use<> {
-    let (id, spec) = data.clone();
-    stream_command(spec).map(move |event| (id, event))
-}
-
-/// Shows the System & Maintenance tab: in the running hub, or else in a new
+/// Shows the Updates tab: in the running hub, or else in a new
 /// one, which opens there.
 pub async fn open_maintenance() -> Result<(), String> {
     if koon_ipc::request_show_maintenance().await.is_ok() {
@@ -109,6 +102,8 @@ pub struct UpdateCheck {
     /// Which update `os_update` found (version and digest), when it names one.
     pub os_update_id: Option<String>,
     pub flatpak: Option<Result<Vec<String>, String>>,
+    /// What the Flatpak updates download, when the remote says.
+    pub flatpak_bytes: Option<u64>,
     /// Transcript to append to the updates log.
     pub log: Vec<(LogStream, String)>,
 }
@@ -166,9 +161,7 @@ pub async fn system_image(tools: Tools) -> Option<Result<SystemImage, String>> {
     bootc::resolve(bootc.as_ref(), ostree.as_ref())
 }
 
-pub fn flatpak_update_command() -> CommandSpec {
-    CommandSpec::new("flatpak", &["update", "-y", "--noninteractive"])
-}
+const FLATPAK_UPDATES: [&str; 3] = ["remote-ls", "--updates", "--columns=application,download-size"];
 
 /// Checks the system image and Flatpak for pending updates (concurrently).
 pub async fn check_updates(tools: Tools) -> UpdateCheck {
@@ -186,7 +179,7 @@ pub async fn check_updates(tools: Tools) -> UpdateCheck {
         if !tools.flatpak {
             return None;
         }
-        Some(run("flatpak", &["remote-ls", "--updates", "--columns=application"], CHECK_TIMEOUT).await)
+        Some(run("flatpak", &FLATPAK_UPDATES, CHECK_TIMEOUT).await)
     };
     let bootc = async { if tools.bootc { Some(bootc_status().await) } else { None } };
     let (ostree, flatpak, bootc) = tokio::join!(ostree, flatpak, bootc);
@@ -239,7 +232,12 @@ pub async fn check_updates(tools: Tools) -> UpdateCheck {
     }
 
     if let Some(result) = flatpak {
-        transcript(&mut check.log, "flatpak remote-ls --updates --columns=application", &result);
+        transcript(&mut check.log, &format!("flatpak {}", FLATPAK_UPDATES.join(" ")), &result);
+        if let Ok(out) = result.as_ref()
+            && out.success()
+        {
+            check.flatpak_bytes = parsers::flatpak_download_size(&out.stdout);
+        }
         check.flatpak = Some(result.map_err(|e| e.to_string()).and_then(|out| {
             if out.success() {
                 Ok(parse_flatpak_updates(&out.stdout))

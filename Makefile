@@ -14,7 +14,7 @@
 #   make browser-dist-check    verify that tarball (manifest, checksum, ldd, --version)
 #   make browser-smoke         load koon://newtab from that tarball, headless
 
-BINS := koon-hub koon-perf koon-audio koon-capture koon-clip koon-wall
+BINS := koon-hub koon-welcome koon-perf koon-audio koon-capture koon-clip koon-wall
 
 CARGO      ?= cargo
 PREFIX     ?= /usr/local

@@ -33,6 +33,16 @@ const fn text(key: &'static str) -> Text {
     Text(key)
 }
 
+/// How a recipe runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    /// `ujust` with these arguments; the first names the recipe.
+    Ujust(&'static [&'static str]),
+    /// Lets nouveau drive NVIDIA cards older than Turing: removes the kernel
+    /// arguments that block it (`ujust koon-kargs` adds them back).
+    Nouveau,
+}
+
 #[derive(Debug)]
 pub struct RecipeDef {
     pub name: &'static str,
@@ -40,57 +50,111 @@ pub struct RecipeDef {
     pub description: Text,
     /// Asked before running, for recipes that change how the system boots.
     pub confirm: Option<Text>,
+    pub run: Run,
+    /// An `Icons.named` name.
+    pub icon: &'static str,
 }
+
+/// The arguments apply from the next boot.
+const NOUVEAU_KARGS: [&str; 3] = [
+    "kargs",
+    "--delete-if-present=rd.driver.blacklist=nouveau",
+    "--delete-if-present=modprobe.blacklist=nouveau",
+];
 
 impl RecipeDef {
     pub fn command(&self) -> CommandSpec {
-        CommandSpec::new("ujust", &[self.name])
+        match self.run {
+            Run::Ujust(args) => CommandSpec::new("ujust", args),
+            Run::Nouveau => koon_sys::elevate(CommandSpec::new("rpm-ostree", &NOUVEAU_KARGS)),
+        }
+    }
+
+    /// The `ujust` recipe it needs, if any.
+    pub fn just_recipe(&self) -> Option<&'static str> {
+        match self.run {
+            Run::Ujust(args) => args.first().copied(),
+            Run::Nouveau => None,
+        }
     }
 }
 
-pub const RECIPES: [RecipeDef; 7] = [
-    RecipeDef {
-        name: SECURE_BOOT,
-        title: text("hub.recipes.secure_boot_key"),
-        description: text("hub.recipes.queues_koon_os_key_so"),
-        confirm: Some(text("hub.recipes.this_queues_koon_os_key")),
-    },
-    // Second, so it shares the first row with the Secure Boot key.
-    RecipeDef {
-        name: NOCTURNE,
-        title: text("hub.recipes.nocturne"),
-        description: text("hub.recipes.installs_nocturne_deezer_client"),
-        confirm: None,
-    },
+pub const NOUVEAU: &str = "nouveau";
+
+/// Quick actions, in the order the Tools tab shows them.
+pub const RECIPES: [RecipeDef; 9] = [
     RecipeDef {
         name: "setup-gaming",
         title: text("hub.recipes.gaming_setup"),
         description: text("hub.recipes.installs_steam_heroic_protonup_qt"),
         confirm: None,
+        run: Run::Ujust(&["setup-gaming"]),
+        icon: "game",
+    },
+    RecipeDef {
+        name: NOUVEAU,
+        title: text("hub.recipes.nouveau"),
+        description: text("hub.recipes.nouveau_description"),
+        confirm: Some(text("hub.recipes.nouveau_confirm")),
+        run: Run::Nouveau,
+        icon: "chip",
+    },
+    RecipeDef {
+        name: "koon-audio",
+        title: text("hub.recipes.audio_buffer"),
+        description: text("hub.recipes.audio_buffer_description"),
+        confirm: None,
+        run: Run::Ujust(&["koon-audio", "toggle"]),
+        icon: "headphones",
+    },
+    RecipeDef {
+        name: "setup-gpu",
+        title: text("hub.recipes.gpu_check"),
+        description: text("hub.recipes.gpu_check_description"),
+        confirm: None,
+        run: Run::Ujust(&["setup-gpu"]),
+        icon: "video",
+    },
+    RecipeDef {
+        name: SECURE_BOOT,
+        title: text("hub.recipes.secure_boot_key"),
+        description: text("hub.recipes.queues_koon_os_key_so"),
+        confirm: Some(text("hub.recipes.this_queues_koon_os_key")),
+        run: Run::Ujust(&[SECURE_BOOT]),
+        icon: "key",
     },
     RecipeDef {
         name: "koon-gaming",
         title: text("hub.recipes.gamemode_mangohud"),
         description: text("hub.recipes.sets_up_gamemode_mangohud_overlay"),
         confirm: None,
+        run: Run::Ujust(&["koon-gaming"]),
+        icon: "speed",
     },
     RecipeDef {
         name: "setup-codecs",
         title: text("hub.recipes.multimedia_codecs"),
         description: text("hub.recipes.installs_vlc_which_plays_almost"),
         confirm: None,
+        run: Run::Ujust(&["setup-codecs"]),
+        icon: "video",
     },
     RecipeDef {
         name: "koon-kargs",
         title: text("hub.recipes.driver_boot_options"),
         description: text("hub.recipes.adds_any_missing_nvidia_kernel"),
         confirm: Some(text("hub.recipes.this_changes_kernel_arguments_used")),
+        run: Run::Ujust(&["koon-kargs"]),
+        icon: "tune",
     },
+    // Kōon Picks installs Nocturne now; this stays for installs made with it.
     RecipeDef {
-        name: "koon-audio-eq",
-        title: text("hub.recipes.audio_eq"),
-        description: text("hub.recipes.installs_easyeffects_with_flat_10"),
+        name: NOCTURNE,
+        title: text("hub.recipes.nocturne"),
+        description: text("hub.recipes.installs_nocturne_deezer_client"),
         confirm: None,
+        run: Run::Ujust(&[NOCTURNE]),
+        icon: "headphones",
     },
 ];
 
@@ -111,6 +175,32 @@ fn nocturne_path(home: &Path) -> PathBuf {
 /// `~/.local/bin/nocturne-deezer` exists and is executable.
 fn nocturne_installed_in(home: &Path) -> bool {
     std::fs::metadata(nocturne_path(home)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// What the NVIDIA cards of this computer need from nouveau.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nouveau {
+    /// No NVIDIA card older than Turing.
+    NotNeeded,
+    /// nouveau already drives it.
+    Active,
+    /// The card has no driver: nouveau can be allowed.
+    Possible,
+}
+
+impl Nouveau {
+    pub fn detect() -> Self {
+        let devices = koon_sys::pci::nvidia_display_devices(Path::new(koon_sys::pci::PCI_DEVICES));
+        Self::from(koon_sys::pci::only_legacy_nvidia(&devices), Path::new("/sys/module/nouveau").exists())
+    }
+
+    fn from(legacy: bool, loaded: bool) -> Self {
+        match (legacy, loaded) {
+            (false, _) => Self::NotNeeded,
+            (true, true) => Self::Active,
+            (true, false) => Self::Possible,
+        }
+    }
 }
 
 /// What `koon-secureboot` reported.
@@ -151,13 +241,27 @@ mod tests {
 
     #[test]
     fn recipes_run_as_the_user() {
-        for def in &RECIPES {
-            assert_eq!(def.command().display(), format!("ujust {}", def.name));
+        for def in RECIPES.iter().filter(|d| d.run != Run::Nouveau) {
+            assert!(def.command().display().starts_with(&format!("ujust {}", def.name)));
+            assert_eq!(def.just_recipe(), Some(def.name));
         }
-        assert!(find("koon-audio-eq").is_some());
+        assert!(find("koon-audio-eq").is_none(), "Kōon DSP replaces EasyEffects");
         assert_eq!(find(NOCTURNE).map(|d| d.command().display()), Some("ujust install-nocturne".into()));
-        assert_eq!(installed(find("koon-audio-eq").unwrap()), None);
+        assert_eq!(find("koon-audio").map(|d| d.command().display()), Some("ujust koon-audio toggle".into()));
+        assert_eq!(installed(find("koon-audio").unwrap()), None);
         assert!(find("rm -rf").is_none());
+    }
+
+    #[test]
+    fn nouveau_only_for_older_cards() {
+        let command = find(NOUVEAU).unwrap().command().display();
+        assert!(command.ends_with(
+            "rpm-ostree kargs --delete-if-present=rd.driver.blacklist=nouveau \
+             --delete-if-present=modprobe.blacklist=nouveau"
+        ));
+        assert_eq!(Nouveau::from(false, true), Nouveau::NotNeeded);
+        assert_eq!(Nouveau::from(true, true), Nouveau::Active);
+        assert_eq!(Nouveau::from(true, false), Nouveau::Possible);
     }
 
     #[test]

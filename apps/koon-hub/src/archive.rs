@@ -222,10 +222,33 @@ fn strip_build_tokens(stem: &str) -> &str {
 
 /// A folder / file name for `name`: lowercase letters and digits joined by
 /// single dashes. `None` when nothing is left.
+/// The letter without its accent, for the Latin letters names use most.
+fn fold(c: char) -> Option<&'static str> {
+    const TABLE: [(&str, &str); 14] = [
+        ("àáâãäåāăą", "a"),
+        ("çćĉċč", "c"),
+        ("ďđ", "d"),
+        ("èéêëēĕėęě", "e"),
+        ("ĝğġģ", "g"),
+        ("ìíîïĩīĭįı", "i"),
+        ("ñńņň", "n"),
+        ("òóôõöøōŏő", "o"),
+        ("ùúûüũūŭůűų", "u"),
+        ("ýÿ", "y"),
+        ("śŝşšș", "s"),
+        ("źżž", "z"),
+        ("ţťț", "t"),
+        ("ß", "ss"),
+    ];
+    TABLE.iter().find(|(from, _)| from.contains(c)).map(|(_, to)| *to)
+}
+
 pub fn slugify(name: &str) -> Option<String> {
     let mut slug = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
+        if let Some(plain) = fold(c) {
+            slug.push_str(plain);
+        } else if c.is_ascii_alphanumeric() {
             slug.push(c);
         } else if !slug.ends_with('-') {
             slug.push('-');
@@ -1095,7 +1118,9 @@ mod tests {
     #[test]
     fn slugs() {
         assert_eq!(slugify("My Cool App 2!").as_deref(), Some("my-cool-app-2"));
-        assert_eq!(slugify("  --Ünï  ").as_deref(), Some("n"));
+        assert_eq!(slugify("  --Ünï  ").as_deref(), Some("uni"));
+        assert_eq!(slugify("Kōon DSP").as_deref(), Some("koon-dsp"));
+        assert_eq!(slugify("Şımarık Ğ").as_deref(), Some("simarik-g"));
         assert_eq!(slugify("../etc").as_deref(), Some("etc"));
         assert_eq!(slugify("★★"), None);
         assert!(is_slug("my-app") && !is_slug("My App") && !is_slug("../x"));

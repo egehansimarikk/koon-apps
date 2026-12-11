@@ -1,0 +1,30 @@
+[package]
+name = "koon-welcome"
+description = "Kōon OS welcome window: system overview and quick setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Slint 1.19 needs it.
+rust-version = "1.95"
+
+[dependencies]
+koon-sys.workspace = true
+koon-m3.workspace = true
+koon-ipc.workspace = true
+koon-i18n.workspace = true
+zbus.workspace = true
+slint.workspace = true
+tokio.workspace = true
+futures.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+koon-m3 = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+slint-build.workspace = true

@@ -9,9 +9,6 @@ rust-version.workspace = true
 [dependencies]
 koon-sys.workspace = true
 koon-ipc.workspace = true
-futures.workspace = true
-tokio = { workspace = true, features = ["time"] }
-serde_json.workspace = true
 iced.workspace = true
 
 [lints]

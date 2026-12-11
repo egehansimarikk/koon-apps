@@ -13,52 +13,21 @@
 //! Message::Accent(palette) => { self.accent.apply(palette); }
 //! ```
 
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
-
 use iced::{Color, Subscription, Theme};
 use koon_ipc::ThemePalette;
+pub use koon_ipc::palette::{load_palette, parse_palette, theme_file};
 
 use crate::theme::{self, Surfaces};
 
-/// How often `theme.json` is checked when D-Bus signals are unavailable.
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-
-/// `~/.config/koon/theme.json`.
-pub fn theme_file() -> PathBuf {
-    koon_sys::config_dir().join("koon/theme.json")
-}
-
 /// Parses `#rrggbb` / `rrggbb` (and `#rgb`) into an opaque colour.
 pub fn parse_hex(hex: &str) -> Option<Color> {
-    let h = hex.trim().trim_start_matches('#');
-    let digits = match h.len() {
-        6 => h.to_owned(),
-        3 => h.chars().flat_map(|c| [c, c]).collect(),
-        _ => return None,
-    };
-    let v = u32::from_str_radix(&digits, 16).ok()?;
-    Some(Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    koon_ipc::palette::parse_rgb(hex).map(|[r, g, b]| Color::from_rgb8(r, g, b))
 }
 
 /// Formats an opaque colour as `#rrggbb`.
 pub fn to_hex(color: Color) -> String {
     let [r, g, b, _] = color.into_rgba8();
     format!("#{r:02x}{g:02x}{b:02x}")
-}
-
-/// Parses `theme.json` contents; invalid colours are rejected.
-pub fn parse_palette(json: &str) -> Option<ThemePalette> {
-    let palette: ThemePalette = serde_json::from_str(json).ok()?;
-    [&palette.accent_hex, &palette.surface_hex, &palette.bg_hex]
-        .iter()
-        .all(|h| parse_hex(h).is_some())
-        .then_some(palette)
-}
-
-/// Reads the saved palette, if any.
-pub fn load_palette() -> Option<ThemePalette> {
-    parse_palette(&std::fs::read_to_string(theme_file()).ok()?)
 }
 
 /// Builds the Kōon theme for `palette`; the stock palette yields exactly
@@ -126,34 +95,10 @@ impl Accent {
     }
 }
 
-fn modified() -> Option<SystemTime> {
-    std::fs::metadata(theme_file()).and_then(|m| m.modified()).ok()
-}
-
-/// Palettes from `theme.json` whenever its modification time changes.
-fn file_updates() -> impl futures::Stream<Item = ThemePalette> + Send + 'static {
-    futures::stream::unfold(modified(), |mut last| async move {
-        loop {
-            tokio::time::sleep(POLL_INTERVAL).await;
-            let now = modified();
-            if now != last {
-                last = now;
-                if let Some(palette) = load_palette() {
-                    return Some((palette, last));
-                }
-            }
-        }
-    })
-}
-
-fn accent_stream() -> impl futures::Stream<Item = ThemePalette> + Send + 'static {
-    futures::stream::select(koon_ipc::theme_updates(), file_updates())
-}
-
 /// Palette changes from `org.koon.Wall` signals and `theme.json` edits.
 /// Duplicates are possible; [`Accent::apply`] ignores them.
 pub fn accent_subscription() -> Subscription<ThemePalette> {
-    Subscription::run(accent_stream)
+    Subscription::run(koon_ipc::palette::updates)
 }
 
 #[cfg(test)]
@@ -169,16 +114,6 @@ mod tests {
         assert_eq!(parse_hex("#zzzzzz"), None);
         assert_eq!(to_hex(theme::ACCENT), "#38bdf8");
         assert_eq!(to_hex(parse_hex("#f97316").unwrap()), "#f97316");
-    }
-
-    #[test]
-    fn palette_json_validation() {
-        let ok =
-            r##"{"accent_hex":"#f97316","surface_hex":"#1c1410","bg_hex":"#120c08","wallpaper":"/w.png"}"##;
-        assert_eq!(parse_palette(ok).unwrap().wallpaper, "/w.png");
-        let bad = r##"{"accent_hex":"orange","surface_hex":"#1c1410","bg_hex":"#120c08"}"##;
-        assert!(parse_palette(bad).is_none());
-        assert!(parse_palette("not json").is_none());
     }
 
     #[test]

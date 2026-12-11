@@ -307,7 +307,7 @@ impl Failure {
     ) -> Option<CommandSpec> {
         match (action, self) {
             (Action::Retry, _) if self.is_os_update() => engine.map(bootc::upgrade_command).map(elevate),
-            (Action::Retry, Self::FlatpakUpdateFailed) => Some(crate::backend::flatpak_update_command()),
+            (Action::Retry, Self::FlatpakUpdateFailed) => Some(crate::transfer::flatpak_update_command()),
             (Action::Retry, Self::RecipeFailed { recipe }) => recipes::find(recipe).map(|r| r.command()),
             (Action::RollbackOs, _) => engine.map(bootc::rollback_command).map(elevate),
             (Action::CleanCaches, Self::LowDiskSpace { .. }) => {

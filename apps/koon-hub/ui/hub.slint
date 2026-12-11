@@ -1,0 +1,417 @@
+// The Kōon Hub window: Updates, Apps and Tools.
+
+import {
+    Act, ActButton, Badge, Banner, Body, Button, ButtonStyle, Caption, Card, Center, Dialog, Heading, Icon,
+    Icons, Item, ItemGrid, ItemList, ItemRow, Kind, Log, LogRow, LogView, Page, PreferenceButtons,
+    ProgressBar, RailItem, Stat, TextField, Theme, Title, Tr
+} from "@koon/koon.slint";
+
+export struct Section {
+    badge: string,
+    badge-kind: Kind,
+    badge-busy: bool,
+    note: string,
+    error: string,
+}
+
+export struct TransferView {
+    active: bool,
+    title: string,
+    // Waiting for the password, paused, reconnecting, …
+    state: string,
+    state-kind: Kind,
+    amount: string,
+    speed: string,
+    percent: string,
+    value: float,
+    indeterminate: bool,
+    detail: string,
+    pause: Act,
+    cancel: Act,
+}
+
+export struct Steps {
+    title: string,
+    kind: Kind,
+    lines: [string],
+    reboot: Act,
+}
+
+export global Hub {
+    // 0 updates, 1 apps, 2 tools.
+    in-out property <int> tab: 0;
+    callback select-tab(tab: int);
+    // Every button and switch: the app knows what each id stands for.
+    callback act(id: int);
+
+    in property <string> panel-link;
+    in property <Kind> panel-kind;
+    in property <string> notice;
+    in property <Kind> notice-kind;
+    in property <int> notice-close;
+
+    // A question before something that is hard to undo.
+    in property <bool> confirm-open;
+    in property <string> confirm-title;
+    in property <string> confirm-message;
+    in property <string> confirm-accept;
+    in property <bool> confirm-dangerous;
+    in property <int> confirm-yes;
+    in property <int> confirm-no;
+
+    // Updates
+    in property <Section> updates;
+    in property <[Item]> update-rows;
+    in property <string> update-summary;
+    in property <Kind> update-summary-kind;
+    in property <TransferView> transfer;
+    in property <Act> stage;
+    in property <Act> reboot;
+    in property <Act> refresh;
+    in property <LogView> update-log;
+    in property <[LogRow]> update-lines;
+    in property <Section> image;
+    in property <[Item]> image-rows;
+    in property <bool> layered;
+    in property <Section> layers;
+    in property <Act> reset-layers;
+    in property <Act> layered-update;
+    in property <Item> background;
+
+    // Apps
+    in property <Section> picks;
+    in property <[Item]> pick-rows;
+    in property <Act> picks-refresh;
+    in property <Section> launchers;
+    in property <[Item]> launcher-tiles;
+    in property <Act> launchers-refresh;
+    in property <LogView> apps-log;
+    in property <[LogRow]> apps-lines;
+    in property <Section> archive;
+    in property <bool> archive-pending;
+    in property <string> archive-file;
+    in-out property <string> archive-name;
+    callback archive-name-edited(name: string);
+    in property <Act> archive-install;
+    in property <Act> archive-cancel;
+    in property <Act> archive-choose;
+    in property <Act> archive-check;
+    in property <[Item]> archive-rows;
+    in property <Section> widevine;
+    in property <Item> widevine-row;
+
+    // Tools
+    in property <Section> tools;
+    in property <[Item]> recipe-tiles;
+    in property <bool> steps-shown;
+    in property <Steps> steps;
+    in property <LogView> tools-log;
+    in property <[LogRow]> tools-lines;
+    in property <Section> rollback;
+    in property <[Item]> rollback-rows;
+    in property <Section> gaming;
+    in property <[Item]> gaming-rows;
+    in property <Act> gaming-refresh;
+    in property <Section> certs;
+    in property <Act> certs-choose;
+    in property <[Item]> cert-rows;
+}
+
+component Notes inherits VerticalLayout {
+    in property <Section> section;
+    spacing: 8px;
+    if root.section.note != "": Caption { text: root.section.note; }
+    if root.section.error != "": Caption { text: root.section.error; color: Theme.danger; }
+}
+
+component SectionCard inherits Card {
+    in property <Section> section;
+    badge: root.section.badge;
+    badge-kind: root.section.badge-kind;
+    badge-busy: root.section.badge-busy;
+}
+
+component Buttons inherits HorizontalLayout {
+    in property <[Act]> acts;
+    alignment: start;
+    spacing: 8px;
+    for act in root.acts: ActButton { act: act; act-pressed(id) => { Hub.act(id); } }
+}
+
+// The live download: amount, speed and percentage in large type; the rest
+// in the log below.
+component TransferPanel inherits Rectangle {
+    in property <TransferView> t;
+    background: Theme.surface-high;
+    border-radius: Theme.radius-item;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 12px;
+            Center { Icon { source: Icons.download; size: 22px; colorize: Theme.primary; } }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Body { text: root.t.title; font-weight: 600; }
+                if root.t.state != "": Caption {
+                    text: root.t.state;
+                    color: root.t.state-kind == Kind.idle ? Theme.text-muted : Theme.kind-color(root.t.state-kind);
+                }
+            }
+            Text {
+                text: root.t.percent;
+                color: Theme.primary;
+                font-size: 28px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: 24px;
+            Stat {
+                label: Tr.t("hub.transfer.amount");
+                value: root.t.amount;
+                icon: Icons.download;
+                horizontal-stretch: 1;
+            }
+            Stat {
+                label: Tr.t("hub.transfer.speed");
+                value: root.t.speed;
+                icon: Icons.speed;
+                horizontal-stretch: 1;
+            }
+        }
+        ProgressBar {
+            value: root.t.value;
+            indeterminate: root.t.indeterminate;
+            tint: root.t.pause.label == Tr.t("hub.transfer.resume") ? Theme.warning : Theme.primary;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Caption { text: root.t.detail; vertical-alignment: center; horizontal-stretch: 1; }
+            ActButton { act: root.t.pause; act-pressed(id) => { Hub.act(id); } }
+            ActButton { act: root.t.cancel; act-pressed(id) => { Hub.act(id); } }
+        }
+    }
+}
+
+component UpdatesTab inherits VerticalLayout {
+    spacing: 16px;
+    SectionCard {
+        title: Tr.t("hub.tabs.updates");
+        icon: Icons.update;
+        section: Hub.updates;
+        Notes { section: Hub.updates; }
+        ItemList { items: Hub.update-rows; act(id) => { Hub.act(id); } }
+        if Hub.update-summary != "": Banner { text: Hub.update-summary; kind: Hub.update-summary-kind; }
+        if Hub.transfer.active: TransferPanel { t: Hub.transfer; }
+        Buttons { acts: [Hub.stage, Hub.reboot, Hub.refresh]; }
+        Log {
+            view: Hub.update-log;
+            lines: Hub.update-lines;
+            act(id) => { Hub.act(id); }
+        }
+    }
+    SectionCard {
+        title: Tr.t("hub.maintenance.operating_system");
+        icon: Icons.system;
+        section: Hub.image;
+        Notes { section: Hub.image; }
+        ItemList { items: Hub.image-rows; act(id) => { Hub.act(id); } }
+    }
+    if Hub.layered: SectionCard {
+        title: Tr.t("hub.maintenance.layered_packages");
+        section: Hub.layers;
+        Notes { section: Hub.layers; }
+        Buttons { acts: [Hub.layered-update, Hub.reset-layers]; }
+    }
+    Card {
+        title: Hub.background.name;
+        ItemRow { item: { name: "", detail: Hub.background.detail, toggle: Hub.background.toggle, checked: Hub.background.checked }; act(id) => { Hub.act(id); } }
+    }
+}
+
+component AppsTab inherits VerticalLayout {
+    spacing: 16px;
+    SectionCard {
+        title: Tr.t("hub.curated.title");
+        icon: Icons.apps;
+        section: Hub.picks;
+        Notes { section: Hub.picks; }
+        ItemList { items: Hub.pick-rows; act(id) => { Hub.act(id); } }
+        Buttons { acts: [Hub.picks-refresh]; }
+    }
+    SectionCard {
+        title: Tr.t("hub.launchers.title");
+        icon: Icons.game;
+        section: Hub.launchers;
+        Notes { section: Hub.launchers; }
+        ItemGrid { items: Hub.launcher-tiles; act(id) => { Hub.act(id); } }
+        Buttons { acts: [Hub.launchers-refresh]; }
+        Log {
+            view: Hub.apps-log;
+            lines: Hub.apps-lines;
+            act(id) => { Hub.act(id); }
+        }
+    }
+    SectionCard {
+        title: Tr.t("hub.archive.title");
+        icon: Icons.folder;
+        section: Hub.archive;
+        Notes { section: { note: Hub.archive.note }; }
+        if Hub.archive-pending: VerticalLayout {
+            spacing: 8px;
+            Caption { text: Hub.archive-file; }
+            Caption { text: Tr.t("hub.archive.name_label"); }
+            TextField {
+                text <=> Hub.archive-name;
+                label: Tr.t("hub.archive.name_label");
+                edited(text) => { Hub.archive-name-edited(text); }
+                accepted => { if (Hub.archive-install.enabled) { Hub.act(Hub.archive-install.id); } }
+            }
+        }
+        Buttons { acts: [Hub.archive-install, Hub.archive-cancel, Hub.archive-choose, Hub.archive-check]; }
+        ItemList { items: Hub.archive-rows; act(id) => { Hub.act(id); } }
+        if Hub.archive.error != "": Caption { text: Hub.archive.error; color: Theme.danger; }
+    }
+    SectionCard {
+        title: Tr.t("hub.main.media_drm_support");
+        icon: Icons.video;
+        section: Hub.widevine;
+        Notes { section: Hub.widevine; }
+        ItemRow { item: Hub.widevine-row; act(id) => { Hub.act(id); } }
+    }
+}
+
+component ToolsTab inherits VerticalLayout {
+    spacing: 16px;
+    SectionCard {
+        title: Tr.t("hub.tools.quick_actions");
+        icon: Icons.tools;
+        section: Hub.tools;
+        Notes { section: Hub.tools; }
+        ItemGrid { items: Hub.recipe-tiles; act(id) => { Hub.act(id); } }
+        if Hub.steps-shown: VerticalLayout {
+            spacing: 8px;
+            Banner { text: Hub.steps.title; kind: Hub.steps.kind; }
+            for line[index] in Hub.steps.lines: Body { text: (index + 1) + ". " + line; }
+            Buttons { acts: [Hub.steps.reboot]; }
+        }
+        Log {
+            view: Hub.tools-log;
+            lines: Hub.tools-lines;
+            act(id) => { Hub.act(id); }
+        }
+    }
+    SectionCard {
+        title: Tr.t("hub.tools.rollback_title");
+        icon: Icons.rollback;
+        section: Hub.rollback;
+        Notes { section: Hub.rollback; }
+        ItemList { items: Hub.rollback-rows; act(id) => { Hub.act(id); } }
+    }
+    SectionCard {
+        title: Tr.t("hub.main.gaming_stack");
+        icon: Icons.game;
+        section: Hub.gaming;
+        Notes { section: Hub.gaming; }
+        ItemList { items: Hub.gaming-rows; act(id) => { Hub.act(id); } }
+        Buttons { acts: [Hub.gaming-refresh]; }
+    }
+    SectionCard {
+        title: Tr.t("hub.certs.title");
+        icon: Icons.certificate;
+        section: Hub.certs;
+        Notes { section: Hub.certs; }
+        Buttons { acts: [Hub.certs-choose]; }
+        ItemList { items: Hub.cert-rows; act(id) => { Hub.act(id); } }
+    }
+}
+
+export component HubWindow inherits Window {
+    title: "Kōon Hub";
+    preferred-width: 1040px;
+    preferred-height: 860px;
+    min-width: 720px;
+    min-height: 560px;
+    background: Theme.background;
+    default-font-size: 14px;
+
+    HorizontalLayout {
+        // Navigation rail.
+        Rectangle {
+            width: 92px;
+            background: Theme.rail;
+            VerticalLayout {
+                padding-top: 20px;
+                padding-bottom: 16px;
+                spacing: 12px;
+                RailItem {
+                    text: Tr.t("hub.tabs.updates");
+                    icon: Icons.update;
+                    selected: Hub.tab == 0;
+                    clicked => { Hub.select-tab(0); }
+                }
+                RailItem {
+                    text: Tr.t("hub.tabs.apps");
+                    icon: Icons.apps;
+                    selected: Hub.tab == 1;
+                    clicked => { Hub.select-tab(1); }
+                }
+                RailItem {
+                    text: Tr.t("hub.tabs.tools");
+                    icon: Icons.tools;
+                    selected: Hub.tab == 2;
+                    clicked => { Hub.select-tab(2); }
+                }
+                Rectangle { vertical-stretch: 1; }
+                VerticalLayout {
+                    spacing: 4px;
+                    PreferenceButtons { menu-above: true; }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                padding: 24px;
+                padding-bottom: 4px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Title {
+                        text: Hub.tab == 0 ? Tr.t("hub.tabs.updates")
+                            : Hub.tab == 1 ? Tr.t("hub.tabs.apps_title") : Tr.t("hub.tabs.tools_title");
+                    }
+                    Caption { text: "Kōon Hub"; }
+                }
+                Center { Badge { text: Hub.panel-link; kind: Hub.panel-kind; } }
+            }
+            if Hub.notice != "": HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 12px;
+                Banner {
+                    text: Hub.notice;
+                    kind: Hub.notice-kind;
+                    dismissable: true;
+                    dismissed => { Hub.act(Hub.notice-close); }
+                }
+            }
+            if Hub.tab == 0: Page { vertical-stretch: 1; UpdatesTab { } }
+            if Hub.tab == 1: Page { vertical-stretch: 1; AppsTab { } }
+            if Hub.tab == 2: Page { vertical-stretch: 1; ToolsTab { } }
+        }
+    }
+
+    if Hub.confirm-open: Dialog {
+        title: Hub.confirm-title;
+        message: Hub.confirm-message;
+        accept: Hub.confirm-accept;
+        dangerous: Hub.confirm-dangerous;
+        accepted => { Hub.act(Hub.confirm-yes); }
+        dismissed => { Hub.act(Hub.confirm-no); }
+    }
+}

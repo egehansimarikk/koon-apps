@@ -19,10 +19,14 @@ pub enum Launcher {
     Heroic,
     Lutris,
     ProtonUpQt,
+    Obs,
+    Vesktop,
+    Vlc,
 }
 
 impl Launcher {
-    pub const ALL: [Self; 4] = [Self::Steam, Self::Heroic, Self::Lutris, Self::ProtonUpQt];
+    pub const ALL: [Self; 7] =
+        [Self::Steam, Self::Heroic, Self::Lutris, Self::ProtonUpQt, Self::Obs, Self::Vesktop, Self::Vlc];
 
     pub const fn app_id(self) -> &'static str {
         match self {
@@ -30,6 +34,9 @@ impl Launcher {
             Self::Heroic => "com.heroicgameslauncher.hgl",
             Self::Lutris => "net.lutris.Lutris",
             Self::ProtonUpQt => "net.davidotek.pupgui2",
+            Self::Obs => "com.obsproject.Studio",
+            Self::Vesktop => "dev.vencord.Vesktop",
+            Self::Vlc => "org.videolan.VLC",
         }
     }
 
@@ -39,6 +46,9 @@ impl Launcher {
             Self::Heroic => "Heroic Games Launcher",
             Self::Lutris => "Lutris",
             Self::ProtonUpQt => "ProtonUp-Qt",
+            Self::Obs => "OBS Studio",
+            Self::Vesktop => "Vesktop",
+            Self::Vlc => "VLC",
         }
     }
 
@@ -49,6 +59,9 @@ impl Launcher {
             Self::Heroic => "hub.launchers.heroic",
             Self::Lutris => "hub.launchers.lutris",
             Self::ProtonUpQt => "hub.launchers.protonup",
+            Self::Obs => "hub.launchers.obs",
+            Self::Vesktop => "hub.launchers.vesktop",
+            Self::Vlc => "hub.launchers.vlc",
         }
     }
 
@@ -59,6 +72,18 @@ impl Launcher {
             Self::Heroic => &["heroic"],
             Self::Lutris => &["lutris"],
             Self::ProtonUpQt => &["protonup-qt", "pupgui2"],
+            Self::Obs => &["obs"],
+            Self::Vesktop => &["vesktop"],
+            Self::Vlc => &["vlc"],
+        }
+    }
+
+    /// An `Icons.named` name.
+    pub const fn icon(self) -> &'static str {
+        match self {
+            Self::Obs | Self::Vlc => "video",
+            Self::Vesktop => "apps",
+            _ => "game",
         }
     }
 
@@ -99,9 +124,9 @@ pub struct Status {
 }
 
 /// One entry per [`Launcher::ALL`].
-pub type Statuses = [Status; 4];
+pub type Statuses = [Status; 7];
 /// Bytes under `~/.var/app` per launcher; `None` if it could not be measured.
-pub type DataSizes = [Option<u64>; 4];
+pub type DataSizes = [Option<u64>; 7];
 
 /// Parses a `flatpak list` size such as `349.9 MB` (SI units, `LC_ALL=C`,
 /// with a no-break space).
@@ -177,7 +202,7 @@ pub async fn data_sizes() -> DataSizes {
 }
 
 async fn measure(home: &Path) -> DataSizes {
-    let mut sizes: DataSizes = [Some(0); 4];
+    let mut sizes: DataSizes = [Some(0); 7];
     let present: Vec<(usize, String)> = Launcher::ALL
         .into_iter()
         .map(|l| (l.index(), l.data_dir(home)))

@@ -2,10 +2,12 @@
 resolver = "3"
 members = [
     "crates/koon-ui",
+    "crates/koon-m3",
     "crates/koon-ipc",
     "crates/koon-sys",
     "crates/koon-i18n",
     "apps/koon-hub",
+    "apps/koon-welcome",
     "apps/koon-perf",
     "apps/koon-audio",
     "apps/koon-capture",
@@ -23,6 +25,7 @@ rust-version = "1.89"
 
 [workspace.dependencies]
 koon-ui = { path = "crates/koon-ui" }
+koon-m3 = { path = "crates/koon-m3" }
 koon-ipc = { path = "crates/koon-ipc" }
 koon-sys = { path = "crates/koon-sys" }
 koon-i18n = { path = "crates/koon-i18n" }
@@ -37,6 +40,20 @@ iced = { version = "0.14", default-features = false, features = [
     "advanced",
     "web-colors",
 ] }
+# koon-hub and koon-welcome. FemtoVG draws with OpenGL ES 2; where that fails,
+# Slint falls back to the software renderer. The UI uses only what both draw.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "unstable-winit-030",
+] }
+slint-build = "1.19"
+# Signals for process groups, without unsafe code.
+rustix = { version = "1", features = ["process"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 tokio = { version = "1.54", features = ["process", "io-util", "rt-multi-thread", "macros", "time", "sync", "fs"] }
 futures = "0.3"
@@ -59,7 +76,8 @@ cef = "=158.0.0"
 
 [workspace.lints.rust]
 unused = { level = "warn", priority = -1 }
-unsafe_code = "forbid"
+# `deny`, not `forbid`: Slint's generated code allows it locally.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

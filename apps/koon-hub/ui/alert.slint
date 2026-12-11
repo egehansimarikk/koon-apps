@@ -1,0 +1,116 @@
+// The error dialog (`koon-hub --alert`).
+
+import {
+    Act, ActButton, Badge, Banner, Body, Button, ButtonStyle, Caption, Center, Dialog, Kind, LogDrawer,
+    LogRow, Page, Theme, Title, Tr
+} from "@koon/koon.slint";
+
+export global Alert {
+    in property <string> title;
+    in property <string> explanation;
+    in property <string> detail;
+    in property <string> subject;
+    in property <bool> resolved;
+    // "`tool` is not installed".
+    in property <string> missing;
+    in property <bool> working;
+    in property <string> status;
+    in property <Kind> status-kind;
+    in property <[string]> steps;
+    // Fixing actions, then the closing ones (reboot, dismiss) on the right.
+    in property <[Act]> actions;
+    in property <[Act]> closing;
+    callback act(id: int);
+
+    in property <bool> details-open;
+    in property <string> meta;
+    in property <[LogRow]> lines;
+    in property <string> log-text;
+    in property <string> copy-label;
+    callback toggle-details();
+    callback copied();
+
+    in property <bool> confirm-open;
+    in property <string> confirm-message;
+    callback confirmed();
+    callback confirm-cancelled();
+}
+
+export component AlertWindow inherits Window {
+    title: "Kōon Hub — " + Alert.title;
+    preferred-width: 640px;
+    preferred-height: 600px;
+    min-width: 520px;
+    min-height: 420px;
+    // Wayland compositors may ignore this; the notification covers that.
+    always-on-top: true;
+    background: Theme.background;
+    default-font-size: 14px;
+
+    Page {
+        content-width: 760px;
+        HorizontalLayout {
+            spacing: 12px;
+            Badge {
+                text: Alert.resolved ? Tr.t("hub.alert.resolved") : Tr.t("hub.alert.problem");
+                kind: Alert.resolved ? Kind.ok : Kind.err;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Center { Caption { text: Alert.subject; } }
+        }
+        Title { text: Alert.title; }
+        Body { text: Alert.explanation; }
+        if Alert.detail != "": Body { text: Alert.detail; }
+        if Alert.missing != "": Caption { text: Alert.missing; }
+        if Alert.working: Caption { text: Tr.t("hub.alert.working") + "…"; color: Theme.primary; }
+        if Alert.status != "": Banner { text: Alert.status; kind: Alert.status-kind; }
+        for step[index] in Alert.steps: Body { text: (index + 1) + ". " + step; }
+        HorizontalLayout {
+            spacing: 8px;
+            for act in Alert.actions: ActButton { act: act; act-pressed(id) => { Alert.act(id); } }
+            Rectangle { horizontal-stretch: 1; }
+            for act in Alert.closing: ActButton { act: act; act-pressed(id) => { Alert.act(id); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            LogDrawer {
+                horizontal-stretch: 1;
+                summary: Tr.t("hub.alert.technical_details");
+                open: Alert.details-open;
+                lines: Alert.lines;
+                clearable: false;
+                toggled => { Alert.toggle-details(); }
+            }
+            VerticalLayout {
+                alignment: start;
+                Button {
+                    text: Alert.copy-label;
+                    style: ButtonStyle.plain;
+                    enabled: Alert.log-text != "";
+                    clicked => {
+                        clip.select-all();
+                        clip.copy();
+                        Alert.copied();
+                    }
+                }
+            }
+        }
+        if Alert.details-open && Alert.meta != "": Caption { text: Alert.meta; }
+    }
+    clip := TextInput {
+        width: 0px;
+        height: 0px;
+        text: Alert.log-text;
+        read-only: true;
+        visible: false;
+    }
+
+    if Alert.confirm-open: Dialog {
+        title: Tr.t("common.go_back_to_previous_version");
+        message: Alert.confirm-message;
+        accept: Tr.t("common.roll_back");
+        dangerous: true;
+        accepted => { Alert.confirmed(); }
+        dismissed => { Alert.confirm-cancelled(); }
+    }
+}

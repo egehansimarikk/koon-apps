@@ -1,0 +1,27 @@
+[package]
+name = "koon-m3"
+description = "Material You 3 components and the runtime shared by the Slint-based Kōon OS apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Slint 1.19 needs it.
+rust-version = "1.95"
+
+[dependencies]
+koon-sys.workspace = true
+koon-ipc.workspace = true
+koon-i18n.workspace = true
+slint.workspace = true
+tokio.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# Tied to the exact Slint version.
+i-slint-backend-testing = { version = "=1.19.1", optional = true }
+
+[features]
+# `testing::Ui`, for the apps' tests.
+testing = ["dep:i-slint-backend-testing"]
+
+[lints]
+workspace = true

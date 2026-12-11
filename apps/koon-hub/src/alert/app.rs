@@ -1,30 +1,29 @@
 //! The error dialog window (`koon-hub --alert`).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
-use iced::widget::{button, column, container, row, scrollable, space, text};
-use iced::{Alignment, Element, Font, Length, Subscription, Task, Theme};
-use koon_ui::theme::{self, spacing};
-use koon_ui::typography::{SIZE_MONO, body, caption, title};
-use koon_ui::{
-    BadgeKind, LogBuffer, LogStream, accent_button, banner, confirm_card, ghost_button, modal, spinner,
-    status_badge,
-};
+use koon_m3::appearance::{Colors, Shared};
+use koon_m3::{Dispatch, Kind, LogBuffer, LogModel, LogStream, Task, sync_model};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use super::model::{self, Action, Failure, Payload, Scope};
 use crate::backend::{self, CmdEvent, CommandSpec, Tools};
 use crate::bootc::{Engine, SystemImage};
 use crate::health::disk::{self, Filesystem, Severity};
 use crate::recipes::{self, SecureBootOutcome};
+use crate::{Act, Alert, AlertWindow, ButtonStyle, LogRow, bind_shared, sync_shared};
 use koon_i18n::Lang;
-
-const SPINNER_INTERVAL: Duration = Duration::from_millis(90);
 /// Exit status of `pkexec` when the user closes the password prompt.
 pub const PKEXEC_DISMISSED: i32 = 126;
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Accent(koon_ui::ThemePalette),
+    Palette(koon_ipc::ThemePalette),
+    SetLang(Lang),
+    NextAppearance,
+    Saved,
     SystemLoaded(Option<Result<SystemImage, String>>),
     JournalLoaded(String),
     Press(Action),
@@ -37,14 +36,14 @@ pub enum Message {
     Opened(Result<(), String>),
     PerformanceOpened(Result<(), String>),
     ToggleDetails,
-    CopyLog,
+    /// The window copied the log to the clipboard.
+    Copied,
     Reboot,
     RebootRequested(Result<(), String>),
-    Spin,
 }
 
 pub struct App {
-    accent: koon_ui::Accent,
+    shared: Shared,
     lang: Lang,
     payload: Payload,
     dry_run: bool,
@@ -63,12 +62,18 @@ pub struct App {
     offer_reboot: bool,
     /// What `koon-secureboot` reported.
     secure_boot: Option<SecureBootOutcome>,
-    status: Option<(BadgeKind, String)>,
-    spin: usize,
+    status: Option<(Kind, String)>,
+    /// What the window's buttons stand for, by id.
+    acts: Rc<RefCell<Vec<Message>>>,
+    lines: LogModel<LogRow>,
+    actions: Rc<VecModel<Act>>,
+    closing: Rc<VecModel<Act>>,
+    steps: Rc<VecModel<SharedString>>,
 }
 
 impl App {
-    pub fn new(payload: Payload, lang: Lang, dry_run: bool) -> (Self, Task<Message>) {
+    pub fn new(payload: Payload, shared: Shared, dry_run: bool) -> (Self, Task<Message>) {
+        let lang = shared.lang();
         let tools = Tools::detect();
         let mut log = LogBuffer::default();
         for line in payload.log.lines() {
@@ -85,10 +90,14 @@ impl App {
             }
             _ => Task::none(),
         };
-        let boot = Task::batch([Task::perform(backend::system_image(tools), Message::SystemLoaded), journal]);
+        let boot = Task::batch([
+            Task::perform(backend::system_image(tools), Message::SystemLoaded),
+            Task::run(koon_ipc::palette::updates(), Message::Palette),
+            journal,
+        ]);
 
         let app = Self {
-            accent: koon_ui::Accent::load(),
+            shared,
             lang,
             payload,
             dry_run,
@@ -105,28 +114,13 @@ impl App {
             offer_reboot: false,
             secure_boot: None,
             status: None,
-            spin: 0,
+            acts: Rc::default(),
+            lines: LogModel::default(),
+            actions: Rc::default(),
+            closing: Rc::default(),
+            steps: Rc::default(),
         };
         (app, boot)
-    }
-
-    pub fn window_title(&self) -> String {
-        format!("Kōon Hub — {}", self.payload.failure.title(self.lang))
-    }
-
-    pub fn theme(&self) -> Theme {
-        self.accent.theme()
-    }
-
-    pub fn subscription(&self) -> Subscription<Message> {
-        let mut subs = vec![koon_ui::accent_subscription().map(Message::Accent)];
-        if let Some((id, _, spec)) = &self.job {
-            subs.push(Subscription::run_with((*id, spec.clone()), backend::job_stream).map(Message::Job));
-        }
-        if self.job.is_some() || self.verifying {
-            subs.push(iced::time::every(SPINNER_INTERVAL).map(|_| Message::Spin));
-        }
-        Subscription::batch(subs)
     }
 
     fn image(&self) -> Option<&SystemImage> {
@@ -200,7 +194,7 @@ impl App {
         self.job.is_none() && !self.verifying
     }
 
-    fn set_status(&mut self, kind: BadgeKind, key: &str) {
+    fn set_status(&mut self, kind: Kind, key: &str) {
         self.status = Some((kind, self.lang.t(key).to_owned()));
     }
 
@@ -213,15 +207,16 @@ impl App {
             println!("{line}");
             self.log.info(line);
             self.details_open = true;
-            self.set_status(BadgeKind::Info, "hub.alert.dry_run_nothing_was_changed");
+            self.set_status(Kind::Info, "hub.alert.dry_run_nothing_was_changed");
             return Task::none();
         }
         self.log.info(format!("$ {}", spec.display()));
         self.details_open = true;
         self.status = None;
         self.next_job_id += 1;
-        self.job = Some((self.next_job_id, action, spec));
-        Task::none()
+        let id = self.next_job_id;
+        self.job = Some((id, action, spec.clone()));
+        Task::run(backend::stream_command(spec), move |event| Message::Job((id, event)))
     }
 
     fn open_maintenance(&mut self) -> Task<Message> {
@@ -229,7 +224,7 @@ impl App {
             return Task::none();
         }
         if self.dry_run {
-            let line = "[dry run] would open Kōon Hub on System & Maintenance";
+            let line = "[dry run] would open Kōon Hub";
             println!("{line}");
             self.log.info(line);
             self.details_open = true;
@@ -247,7 +242,7 @@ impl App {
         };
         let Some(fs) = filesystem else {
             let text = self.lang.t("hub.alert.free_space_could_not_be");
-            self.status = Some((BadgeKind::Warn, format!("{cleanup}{text}")));
+            self.status = Some((Kind::Warn, format!("{cleanup}{text}")));
             return;
         };
         let severity = disk::severity(fs.avail, fs.size);
@@ -257,9 +252,9 @@ impl App {
         }
         self.resolved = severity.is_none();
         let (kind, key) = if self.resolved {
-            (BadgeKind::Ok, "hub.alert.there_is_enough_free_space")
+            (Kind::Ok, "hub.alert.there_is_enough_free_space")
         } else {
-            (BadgeKind::Warn, "hub.alert.space_is_still_low_delete")
+            (Kind::Warn, "hub.alert.space_is_still_low_delete")
         };
         self.status = Some((kind, format!("{cleanup}{}", self.lang.t(key))));
     }
@@ -269,14 +264,14 @@ impl App {
             Some(SecureBootOutcome::Queued) => {
                 self.resolved = true;
                 self.offer_reboot = true;
-                (BadgeKind::Warn, "common.key_queued_finish_on_next")
+                (Kind::Warn, "common.key_queued_finish_on_next")
             }
             Some(SecureBootOutcome::AlreadyEnrolled) => {
                 self.offer_reboot = true;
-                (BadgeKind::Info, "hub.alert.key_is_already_enrolled_reboot")
+                (Kind::Info, "hub.alert.key_is_already_enrolled_reboot")
             }
-            Some(SecureBootOutcome::Off) => (BadgeKind::Info, "hub.alert.secure_boot_is_off_so"),
-            None => (BadgeKind::Info, "hub.alert.task_finished_without_reporting_result"),
+            Some(SecureBootOutcome::Off) => (Kind::Info, "hub.alert.secure_boot_is_off_so"),
+            None => (Kind::Info, "hub.alert.task_finished_without_reporting_result"),
         };
         self.set_status(kind, key);
     }
@@ -291,12 +286,12 @@ impl App {
             });
         }
         if code == PKEXEC_DISMISSED {
-            self.set_status(BadgeKind::Idle, "hub.alert.cancelled_nothing_was_changed");
+            self.set_status(Kind::Idle, "hub.alert.cancelled_nothing_was_changed");
             return Task::none();
         }
         if code != 0 {
             let text = self.lang.tf("hub.alert.failed_with_exit_code", &[("code", &code.to_string())]);
-            self.status = Some((BadgeKind::Err, text));
+            self.status = Some((Kind::Err, text));
             return Task::none();
         }
         match (action, &self.payload.failure) {
@@ -315,24 +310,24 @@ impl App {
             (Action::RollbackOs, _) => {
                 self.resolved = true;
                 self.offer_reboot = true;
-                self.set_status(BadgeKind::Warn, "common.previous_version_will_start_at");
+                self.set_status(Kind::Warn, "common.previous_version_will_start_at");
             }
             (Action::EnrollKey, _) => self.enrolled(),
             // It helps the hardware cool down; it does not fix the cause.
-            (Action::PowerSaver, _) => self.set_status(BadgeKind::Ok, "hub.alert.power_saver_active"),
+            (Action::PowerSaver, _) => self.set_status(Kind::Ok, "hub.alert.power_saver_active"),
             (Action::RebuildDriver, _) => {
                 self.resolved = true;
                 self.offer_reboot = true;
-                self.set_status(BadgeKind::Warn, "hub.alert.driver_was_rebuilt_reboot_to");
+                self.set_status(Kind::Warn, "hub.alert.driver_was_rebuilt_reboot_to");
             }
             _ => {
                 self.resolved = true;
                 if self.payload.failure.is_os_update() {
-                    self.set_status(BadgeKind::Ok, "common.update_finished_new_system_image");
+                    self.set_status(Kind::Ok, "common.update_finished_new_system_image");
                     return Task::perform(backend::system_image(self.tools), Message::SystemLoaded);
                 }
                 self.offer_reboot = self.show_mok_steps();
-                self.set_status(BadgeKind::Ok, "hub.alert.done");
+                self.set_status(Kind::Ok, "hub.alert.done");
             }
         }
         Task::none()
@@ -340,9 +335,16 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Accent(palette) => {
-                self.accent.apply(palette);
+            Message::Palette(palette) => self.shared.colors = Colors::new(&palette),
+            Message::SetLang(lang) => {
+                self.shared.lang.set(lang);
+                self.lang = lang;
             }
+            Message::NextAppearance => {
+                self.shared.mode = self.shared.mode.next();
+                return Task::perform(self.shared.mode.save(), |_| Message::Saved);
+            }
+            Message::Saved => {}
             Message::SystemLoaded(system) => {
                 self.system = Some(system);
                 if self.resolved && self.payload.failure.is_os_update() {
@@ -354,7 +356,7 @@ impl App {
                     self.log.push(LogStream::Stdout, line);
                 }
             }
-            Message::Press(Action::Dismiss) => return iced::exit(),
+            Message::Press(Action::Dismiss) => return Task::exit(),
             Message::Press(Action::RollbackOs) => self.confirming = self.idle(),
             Message::Press(Action::OpenMaintenance) => return self.open_maintenance(),
             Message::Press(Action::OpenPerformance) => return self.open_performance(),
@@ -391,24 +393,21 @@ impl App {
                 self.verifying = false;
                 if active {
                     self.resolved = true;
-                    self.set_status(BadgeKind::Ok, "hub.alert.service_is_running_again");
+                    self.set_status(Kind::Ok, "hub.alert.service_is_running_again");
                 } else {
-                    self.set_status(BadgeKind::Err, "hub.alert.service_stopped_again_see_technical");
+                    self.set_status(Kind::Err, "hub.alert.service_stopped_again_see_technical");
                 }
             }
             Message::SpaceMeasured(code, filesystem) => self.space_measured(code, filesystem),
             // The hub took over.
-            Message::Opened(Ok(())) => return iced::exit(),
+            Message::Opened(Ok(())) => return Task::exit(),
             Message::Opened(Err(err)) | Message::PerformanceOpened(Err(err)) => {
-                self.status = Some((BadgeKind::Err, err));
+                self.status = Some((Kind::Err, err));
             }
             // The warning stays, with its advice.
             Message::PerformanceOpened(Ok(())) => {}
             Message::ToggleDetails => self.details_open = !self.details_open,
-            Message::CopyLog => {
-                self.copied = true;
-                return iced::clipboard::write(self.log_text());
-            }
+            Message::Copied => self.copied = true,
             Message::Reboot => {
                 if self.dry_run {
                     println!("[dry run] would run: systemctl reboot");
@@ -416,9 +415,8 @@ impl App {
                 }
                 return Task::perform(backend::reboot(), Message::RebootRequested);
             }
-            Message::RebootRequested(Err(err)) => self.status = Some((BadgeKind::Err, err)),
+            Message::RebootRequested(Err(err)) => self.status = Some((Kind::Err, err)),
             Message::RebootRequested(Ok(())) => {}
-            Message::Spin => self.spin = self.spin.wrapping_add(1),
         }
         Task::none()
     }
@@ -446,23 +444,30 @@ impl App {
         self.lang.t(key)
     }
 
-    fn actions_row(&self) -> Element<'_, Message> {
-        let mut buttons = row![].spacing(spacing::SM).align_y(Alignment::Center);
+    /// Fixing actions and the closing ones (reboot, dismiss).
+    fn buttons(&self, acts: &mut Vec<Message>) -> (Vec<Act>, Vec<Act>) {
+        let mut act = |label: &str, style: ButtonStyle, message: Option<Message>, busy: bool| {
+            let id = message.clone().map_or(-1, |m| {
+                acts.push(m);
+                i32::try_from(acts.len() - 1).unwrap_or(-1)
+            });
+            Act { label: label.into(), id, style, enabled: message.is_some(), busy }
+        };
+        let (mut fixing, mut closing) = (Vec::new(), Vec::new());
         let running = self.job.as_ref().map(|(_, action, _)| *action);
         for action in self.actions() {
             let label = self.action_label(action);
             if action == Action::Dismiss {
-                buttons = buttons.push(space::horizontal());
                 if self.offer_reboot {
-                    buttons =
-                        buttons.push(accent_button(self.lang.t("common.reboot_now"), Some(Message::Reboot)));
+                    let reboot = self.lang.t("common.reboot_now");
+                    closing.push(act(reboot, ButtonStyle::Filled, Some(Message::Reboot), false));
                 }
-                buttons =
-                    buttons.push(ghost_button(label, self.idle().then_some(Message::Press(action)), None));
+                let style = ButtonStyle::Outlined;
+                closing.push(act(label, style, self.idle().then_some(Message::Press(action)), false));
             } else if running == Some(action)
                 || (self.verifying && matches!(action, Action::RestartService | Action::CleanCaches))
             {
-                buttons = buttons.push(ghost_button(label, None, Some(self.spin)));
+                fixing.push(act(label, ButtonStyle::Tonal, None, true));
             } else {
                 // Which updater applies is only known once the system is read.
                 let known = self.system.is_some() || !self.payload.failure.is_os_update();
@@ -473,129 +478,112 @@ impl App {
                 } else {
                     known && self.idle() && !self.resolved && self.command_for(action).is_some()
                 };
-                let on_press = enabled.then_some(Message::Press(action));
-                buttons = if opens || action == Action::RollbackOs {
-                    buttons.push(ghost_button(label, on_press, None))
+                let style = if opens || action == Action::RollbackOs {
+                    ButtonStyle::Outlined
                 } else {
-                    buttons.push(accent_button(label, on_press))
+                    ButtonStyle::Filled
                 };
+                fixing.push(act(label, style, enabled.then_some(Message::Press(action)), false));
             }
         }
-        buttons.into()
+        (fixing, closing)
+    }
+}
+
+impl koon_m3::App for App {
+    type Message = Message;
+    type Window = AlertWindow;
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        App::update(self, message)
     }
 
-    fn details(&self) -> Element<'_, Message> {
-        let chevron = if self.details_open { "▾" } else { "▸" };
-        let copy =
-            if self.copied { self.lang.t("hub.alert.copied") } else { self.lang.t("hub.alert.copy_log") };
-        let header = row![
-            button(
-                row![text(chevron), body(self.lang.t("hub.alert.technical_details"))]
-                    .spacing(spacing::SM)
-                    .align_y(Alignment::Center)
-            )
-            .padding(0)
-            .style(theme::link_button)
-            .on_press(Message::ToggleDetails),
-            space::horizontal(),
-            ghost_button(copy, (!self.log.is_empty()).then_some(Message::CopyLog), None),
-        ]
-        .align_y(Alignment::Center);
+    fn sync(&self, ui: &AlertWindow) {
+        sync_shared(ui, &self.shared);
+        let lang = self.lang;
+        let alert = ui.global::<Alert>();
+        let failure = &self.payload.failure;
+        alert.set_title(failure.title(lang).into());
+        alert.set_explanation(failure.explanation(lang).into());
+        alert.set_detail(failure.detail(lang).unwrap_or_default().into());
+        alert.set_subject(failure.subject().unwrap_or_default().into());
+        alert.set_resolved(self.resolved);
+        let missing = self.actions().into_iter().find_map(|a| self.missing_tool(a));
+        let missing = missing.map(|tool| format!("`{tool}` {}", lang.t("hub.alert.is_not_installed")));
+        alert.set_missing(missing.unwrap_or_default().into());
+        alert.set_working(self.job.is_some() || self.verifying);
+        let (kind, status) = self.status.clone().unwrap_or((Kind::Idle, String::new()));
+        alert.set_status(status.into());
+        alert.set_status_kind(kind.into());
+        let steps = if self.show_mok_steps() { recipes::mok_steps(lang).to_vec() } else { Vec::new() };
+        sync_model(&self.steps, steps.into_iter().map(SharedString::from).collect());
 
-        if !self.details_open {
-            return header.into();
-        }
+        let mut acts = self.acts.borrow_mut();
+        acts.clear();
+        let (fixing, closing) = self.buttons(&mut acts);
+        sync_model(&self.actions, fixing);
+        sync_model(&self.closing, closing);
 
+        alert.set_details_open(self.details_open);
         let mut meta = Vec::new();
-        if let Some(subject) = self.payload.failure.subject() {
+        if let Some(subject) = failure.subject() {
             meta.push(subject.to_owned());
         }
         if let Some(code) = self.payload.exit_code {
             meta.push(format!("exit code {code}"));
         }
-        let content = if self.log.is_empty() {
-            self.lang.t("hub.alert.no_output_was_recorded").to_owned()
-        } else {
-            self.log_text()
-        };
-        let output = container(
-            scrollable(
-                container(text(content).font(Font::MONOSPACE).size(SIZE_MONO))
-                    .padding(spacing::SM)
-                    .width(Length::Fill),
-            )
-            .anchor_bottom()
-            .style(theme::scrollbar)
-            .height(Length::Fixed(240.0)),
-        )
-        .style(theme::sunken)
-        .width(Length::Fill);
-
-        column![header, caption(meta.join(" · ")), output].spacing(spacing::SM).into()
+        alert.set_meta(meta.join(" · ").into());
+        self.lines
+            .sync(&self.log, self.details_open, |text, kind| LogRow { text: text.into(), kind: kind.into() });
+        let text = if self.log.is_empty() { String::new() } else { self.log_text() };
+        if alert.get_log_text() != text.as_str() {
+            alert.set_log_text(text.into());
+        }
+        let copy = if self.copied { lang.t("hub.alert.copied") } else { lang.t("hub.alert.copy_log") };
+        alert.set_copy_label(copy.into());
+        alert.set_confirm_open(self.confirming);
+        alert.set_confirm_message(crate::app::rollback_explanation(lang).into());
     }
+}
 
-    pub fn view(&self) -> Element<'_, Message> {
-        let badge = if self.resolved {
-            status_badge(BadgeKind::Ok, self.lang.t("hub.alert.resolved"))
-        } else {
-            status_badge(BadgeKind::Err, self.lang.t("hub.alert.problem"))
-        };
-        let mut page = column![
-            row![badge, space::horizontal(), caption(self.payload.failure.subject().unwrap_or(""))]
-                .align_y(Alignment::Center),
-            title(self.payload.failure.title(self.lang)),
-            body(self.payload.failure.explanation(self.lang)),
-        ]
-        .spacing(spacing::MD);
-        if let Some(detail) = self.payload.failure.detail(self.lang) {
-            page = page.push(body(detail));
+pub fn window(app: &App, dispatch: Dispatch<Message>) -> Result<AlertWindow, slint::PlatformError> {
+    let ui = AlertWindow::new()?;
+    let alert = ui.global::<Alert>();
+    alert.set_lines(app.lines.model());
+    alert.set_actions(ModelRc::from(app.actions.clone()));
+    alert.set_closing(ModelRc::from(app.closing.clone()));
+    alert.set_steps(ModelRc::from(app.steps.clone()));
+    let (acts, send) = (app.acts.clone(), dispatch.clone());
+    alert.on_act(move |id| {
+        let message = usize::try_from(id).ok().and_then(|i| acts.borrow().get(i).cloned());
+        if let Some(message) = message {
+            send.send(message);
         }
-        let actions = self.actions();
-        if let Some(tool) = actions.into_iter().find_map(|a| self.missing_tool(a)) {
-            page = page.push(caption(format!("`{tool}` {}", self.lang.t("hub.alert.is_not_installed"))));
-        }
-
-        if self.job.is_some() || self.verifying {
-            page = page.push(caption(format!("{} {}", spinner(self.spin), self.lang.t("hub.alert.working"))));
-        }
-        if let Some((kind, message)) = &self.status {
-            page = page.push(banner(*kind, message.as_str(), None::<Message>));
-        }
-        if self.show_mok_steps() {
-            let steps = recipes::mok_steps(self.lang);
-            page = page.push(
-                column(steps.into_iter().enumerate().map(|(i, s)| body(format!("{}. {s}", i + 1)).into()))
-                    .spacing(spacing::XS),
-            );
-        }
-        page = page.push(self.actions_row()).push(self.details());
-
-        let base = scrollable(container(page).padding(spacing::XL).width(Length::Fill))
-            .style(theme::scrollbar)
-            .width(Length::Fill)
-            .height(Length::Fill);
-
-        let dialog = self.confirming.then(|| {
-            confirm_card(
-                self.lang.t("common.go_back_to_previous_version"),
-                crate::app::rollback_explanation(self.lang),
-                self.lang.t("common.cancel"),
-                self.lang.t("common.roll_back"),
-                Message::CancelRollback,
-                Message::ConfirmRollback,
-            )
-        });
-        modal(base, dialog, Message::CancelRollback)
-    }
+    });
+    let send = dispatch.clone();
+    alert.on_toggle_details(move || send.send(Message::ToggleDetails));
+    let send = dispatch.clone();
+    alert.on_copied(move || send.send(Message::Copied));
+    let send = dispatch.clone();
+    alert.on_confirmed(move || send.send(Message::ConfirmRollback));
+    let send = dispatch.clone();
+    alert.on_confirm_cancelled(move || send.send(Message::CancelRollback));
+    let (language, appearance) = (dispatch.clone(), dispatch);
+    bind_shared(
+        &ui,
+        &app.shared,
+        move |lang| language.send(Message::SetLang(lang)),
+        move || appearance.send(Message::NextAppearance),
+    );
+    Ok(ui)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{assert_shows, click, snapshot};
-    use iced::Size;
+    use crate::app::tests::Ui;
+    use koon_m3::task::WindowCommand;
 
-    const SIZE: Size = Size::new(640.0, 600.0);
     const OS_UPDATE: &str = include_str!("../../testdata/os-update.json");
     const BLUETOOTH: &str = include_str!("../../testdata/bluetooth.json");
     const PIPEWIRE: &str = include_str!("../../testdata/pipewire.json");
@@ -606,71 +594,87 @@ mod tests {
     const MEMORY: &str = include_str!("../../testdata/memory-pressure.json");
     const DRIVE: &str = include_str!("../../testdata/drive-health.json");
 
-    /// A dry-run dialog on a machine without bootc or rpm-ostree.
-    fn dialog(json: &str, lang: Lang) -> App {
-        let (mut app, _) = App::new(Payload::parse(json).unwrap(), lang, true);
+    /// A dry-run dialog on a machine without bootc or rpm-ostree, before the
+    /// system is read.
+    fn unread(json: &str, lang: Lang) -> Ui<App> {
+        let (mut app, _) = App::new(Payload::parse(json).unwrap(), Shared::plain(lang), true);
         app.tools = Tools::default();
-        let _ = app.update(Message::SystemLoaded(None));
-        app
+        Ui::new(app, window)
     }
 
-    /// Clicks `label` and applies whatever messages that produced.
-    fn press(app: &mut App, label: &str) -> usize {
-        let messages = click(app.view(), SIZE, label);
+    fn dialog(json: &str, lang: Lang) -> Ui<App> {
+        let mut ui = unread(json, lang);
+        ui.send(Message::SystemLoaded(None));
+        ui
+    }
+
+    /// Clicks `label` and returns how many messages that sent.
+    fn press(ui: &mut Ui<App>, label: &str) -> usize {
+        let messages = ui.press(label);
         let count = messages.len();
         for message in messages {
-            let _ = app.update(message);
+            ui.send(message);
         }
         count
     }
 
+    fn log(ui: &Ui<App>) -> String {
+        ui.app.log_text()
+    }
+
+    /// Runs `f` on the app and shows the result.
+    fn with(ui: &mut Ui<App>, f: impl FnOnce(&mut App)) {
+        f(&mut ui.app);
+        ui.sync();
+    }
+
     #[test]
     fn os_update_dialog_retries_and_rolls_back() {
-        let mut app = dialog(OS_UPDATE, Lang::En);
-        assert_shows(app.view(), SIZE, "Background OS update failed");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-os-update");
+        let mut ui = dialog(OS_UPDATE, Lang::En);
+        ui.assert_shows("Background OS update failed");
 
-        assert_eq!(press(&mut app, "Retry Update"), 1);
-        assert!(app.log_text().ends_with("bootc upgrade"), "{}", app.log_text());
-        assert!(app.job.is_none(), "a dry run starts nothing");
+        assert_eq!(press(&mut ui, "Retry Update"), 1);
+        assert!(log(&ui).ends_with("bootc upgrade"), "{}", log(&ui));
+        assert!(ui.app.job.is_none(), "a dry run starts nothing");
 
         // Rollback asks first.
-        assert_eq!(press(&mut app, "Rollback OS"), 1);
-        assert!(app.confirming);
-        assert!(!app.log_text().contains("koon-rollback"));
-        snapshot(app.view(), SIZE, &app.theme(), "alert-rollback-confirm");
-        press(&mut app, "Cancel");
-        assert!(!app.confirming && !app.log_text().contains("koon-rollback"));
-        press(&mut app, "Rollback OS");
-        press(&mut app, "Roll Back");
-        assert!(app.log_text().ends_with("koon-rollback bootc rollback"), "{}", app.log_text());
+        assert_eq!(press(&mut ui, "Rollback OS"), 1);
+        assert!(ui.app.confirming);
+        assert!(!log(&ui).contains("koon-rollback"));
+        ui.assert_shows("Go back to the previous version?");
+        press(&mut ui, "Cancel");
+        assert!(!ui.app.confirming && !log(&ui).contains("koon-rollback"));
+        press(&mut ui, "Rollback OS");
+        press(&mut ui, "Roll Back");
+        assert!(log(&ui).ends_with("koon-rollback bootc rollback"), "{}", log(&ui));
     }
 
     #[test]
     fn service_dialogs_restart_the_right_manager() {
-        let mut app = dialog(BLUETOOTH, Lang::En);
-        assert_shows(app.view(), SIZE, "Bluetooth stopped working");
-        press(&mut app, "Restart Service");
-        assert!(app.log_text().ends_with("systemctl restart bluetooth.service"), "{}", app.log_text());
-        assert!(!app.log_text().contains("--user"));
+        let mut ui = dialog(BLUETOOTH, Lang::En);
+        ui.assert_shows("Bluetooth stopped working");
+        press(&mut ui, "Restart Service");
+        assert!(log(&ui).ends_with("systemctl restart bluetooth.service"), "{}", log(&ui));
+        assert!(!log(&ui).contains("--user"));
 
-        let mut app = dialog(PIPEWIRE, Lang::En);
-        press(&mut app, "Restart Service");
-        assert!(app.log_text().ends_with("systemctl --user restart pipewire.service"));
-        assert!(!app.log_text().contains("pkexec systemctl"));
+        let mut ui = dialog(PIPEWIRE, Lang::En);
+        press(&mut ui, "Restart Service");
+        assert!(log(&ui).ends_with("systemctl --user restart pipewire.service"));
+        assert!(!log(&ui).contains("pkexec systemctl"));
     }
 
     #[test]
     fn details_copy_and_dismiss() {
-        let mut app = dialog(BLUETOOTH, Lang::En);
-        assert!(!app.details_open);
-        press(&mut app, "Technical Details");
-        assert!(app.details_open);
-        snapshot(app.view(), SIZE, &app.theme(), "alert-bluetooth-details");
-        press(&mut app, "Copy Log");
-        assert!(app.copied);
-        assert!(app.log_text().contains("Failed to access management interface"));
-        assert!(matches!(click(app.view(), SIZE, "Dismiss").as_slice(), [Message::Press(Action::Dismiss)]));
+        let mut ui = dialog(BLUETOOTH, Lang::En);
+        assert!(!ui.app.details_open);
+        press(&mut ui, "Technical Details");
+        assert!(ui.app.details_open);
+        assert!(log(&ui).contains("Failed to access management interface"));
+        press(&mut ui, "Copy Log");
+        assert!(ui.app.copied);
+        ui.assert_shows("Copied");
+        assert!(matches!(ui.press("Dismiss").as_slice(), [Message::Press(Action::Dismiss)]));
+        assert!(ui.send(Message::Press(Action::Dismiss)).contains(&WindowCommand::Exit));
     }
 
     fn filesystem(avail: u64) -> Filesystem {
@@ -678,152 +682,145 @@ mod tests {
     }
 
     #[test]
-    fn low_disk_dialog_cleans_and_opens_maintenance() {
-        let mut app = dialog(LOW_DISK, Lang::En);
-        assert_shows(app.view(), SIZE, "Disk space is critically low");
-        assert_shows(app.view(), SIZE, "Free space on /sysroot: 1.5 GB");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-low-disk");
+    fn low_disk_dialog_cleans_and_opens_the_hub() {
+        let mut ui = dialog(LOW_DISK, Lang::En);
+        ui.assert_shows("Disk space is critically low");
+        ui.assert_shows("Free space on /sysroot: 1.5 GB");
 
-        assert_eq!(press(&mut app, "Clean Caches"), 1);
-        assert!(app.log_text().contains("flatpak uninstall --unused -y"), "{}", app.log_text());
-        assert!(app.log_text().ends_with("journalctl --vacuum-size=200M"), "{}", app.log_text());
-        assert_eq!(press(&mut app, "Open System & Maintenance"), 1);
-        assert!(app.log_text().ends_with("System & Maintenance"));
-        assert!(matches!(click(app.view(), SIZE, "Dismiss").as_slice(), [Message::Press(Action::Dismiss)]));
+        assert_eq!(press(&mut ui, "Clean Caches"), 1);
+        assert!(log(&ui).contains("flatpak uninstall --unused -y"), "{}", log(&ui));
+        assert!(log(&ui).ends_with("journalctl --vacuum-size=200M"), "{}", log(&ui));
+        assert_eq!(press(&mut ui, "Open Kōon Hub"), 1);
+        assert!(log(&ui).ends_with("would open Kōon Hub"), "{}", log(&ui));
+        assert_eq!(ui.press("Dismiss").len(), 1);
 
-        let app = dialog(LOW_DISK, Lang::Tr);
-        assert_shows(app.view(), SIZE, "Disk alanı kritik düzeyde az");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-low-disk-tr");
+        let ui = dialog(LOW_DISK, Lang::Tr);
+        ui.assert_shows("Disk alanı kritik düzeyde az");
     }
 
     #[test]
     fn cleanup_reports_the_space_left() {
-        let mut app = dialog(LOW_DISK, Lang::En);
-        let status = |app: &App| app.status.clone().unwrap().1;
+        let mut ui = dialog(LOW_DISK, Lang::En);
+        let status = |ui: &Ui<App>| ui.app.status.clone().unwrap().1;
 
-        let _ = app.finished(Action::CleanCaches, PKEXEC_DISMISSED);
-        assert!(app.verifying, "measures even after a closed password prompt");
-        let _ = app.update(Message::SpaceMeasured(PKEXEC_DISMISSED, Some(filesystem(3 * disk::GIB))));
-        assert!(!app.resolved && !app.verifying);
-        assert!(status(&app).starts_with("The log cleanup was skipped"), "{}", status(&app));
-        assert_shows(app.view(), SIZE, "Free space on /sysroot: 3.0 GB");
-        assert_shows(app.view(), SIZE, "Disk space is running low");
+        with(&mut ui, |app| drop(app.finished(Action::CleanCaches, PKEXEC_DISMISSED)));
+        assert!(ui.app.verifying, "measures even after a closed password prompt");
+        ui.send(Message::SpaceMeasured(PKEXEC_DISMISSED, Some(filesystem(3 * disk::GIB))));
+        assert!(!ui.app.resolved && !ui.app.verifying);
+        assert!(status(&ui).starts_with("The log cleanup was skipped"), "{}", status(&ui));
+        ui.assert_shows("Free space on /sysroot: 3.0 GB");
+        ui.assert_shows("Disk space is running low");
 
-        let _ = app.update(Message::SpaceMeasured(0, Some(filesystem(40 * disk::GIB))));
-        assert!(app.resolved);
-        assert_eq!(status(&app), "There is enough free space now.");
-        assert!(click(app.view(), SIZE, "Clean Caches").is_empty());
-        assert_eq!(click(app.view(), SIZE, "Open System & Maintenance").len(), 1);
+        ui.send(Message::SpaceMeasured(0, Some(filesystem(40 * disk::GIB))));
+        assert!(ui.app.resolved);
+        assert_eq!(status(&ui), "There is enough free space now.");
+        assert!(ui.press("Clean Caches").is_empty());
+        assert_eq!(ui.press("Open Kōon Hub").len(), 1);
     }
 
     #[test]
     fn secure_boot_dialog_enrols_the_key() {
-        let mut app = dialog(SECURE_BOOT, Lang::En);
-        assert_shows(app.view(), SIZE, "Secure Boot blocked the NVIDIA driver");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-secure-boot");
-        assert_eq!(press(&mut app, "Enroll Secure Boot Key"), 1);
-        assert!(app.log_text().ends_with("ujust koon-secureboot"), "{}", app.log_text());
+        let mut ui = dialog(SECURE_BOOT, Lang::En);
+        ui.assert_shows("Secure Boot blocked the NVIDIA driver");
+        assert_eq!(press(&mut ui, "Enroll Secure Boot Key"), 1);
+        assert!(log(&ui).ends_with("ujust koon-secureboot"), "{}", log(&ui));
 
-        app.secure_boot = Some(SecureBootOutcome::AlreadyEnrolled);
-        let _ = app.finished(Action::EnrollKey, 0);
-        assert!(!app.resolved && app.offer_reboot);
-        app.secure_boot = Some(SecureBootOutcome::Queued);
-        let _ = app.finished(Action::EnrollKey, 0);
-        assert!(app.resolved);
-        assert_shows(app.view(), SIZE, "Reboot Now");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-secure-boot-queued");
+        with(&mut ui, |app| {
+            app.secure_boot = Some(SecureBootOutcome::AlreadyEnrolled);
+            drop(app.finished(Action::EnrollKey, 0));
+        });
+        assert!(!ui.app.resolved && ui.app.offer_reboot);
+        with(&mut ui, |app| {
+            app.secure_boot = Some(SecureBootOutcome::Queued);
+            drop(app.finished(Action::EnrollKey, 0));
+        });
+        assert!(ui.app.resolved);
+        ui.assert_shows("Reboot Now");
 
         // Without `ujust` a real dialog cannot offer it.
-        app.dry_run = false;
-        app.resolved = false;
-        assert!(app.command_for(Action::EnrollKey).is_none());
-        assert_shows(app.view(), SIZE, "`ujust` is not installed");
+        with(&mut ui, |app| (app.dry_run, app.resolved) = (false, false));
+        assert!(ui.app.command_for(Action::EnrollKey).is_none());
+        ui.assert_shows("`ujust` is not installed");
     }
 
     #[test]
     fn driver_dialog_rebuilds_or_rolls_back() {
-        let mut app = dialog(GPU_DRIVER, Lang::En);
-        assert_shows(app.view(), SIZE, "There is a problem with the NVIDIA driver");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-gpu-driver");
-        assert_eq!(press(&mut app, "Rebuild GPU Driver"), 1);
-        assert!(app.log_text().ends_with("akmods --force"), "{}", app.log_text());
-        press(&mut app, "Rollback OS");
-        press(&mut app, "Roll Back");
-        assert!(app.log_text().ends_with("koon-rollback bootc rollback"), "{}", app.log_text());
-        let _ = app.finished(Action::RebuildDriver, 0);
-        assert!(app.resolved && app.offer_reboot);
+        let mut ui = dialog(GPU_DRIVER, Lang::En);
+        ui.assert_shows("There is a problem with the NVIDIA driver");
+        assert_eq!(press(&mut ui, "Rebuild GPU Driver"), 1);
+        assert!(log(&ui).ends_with("akmods --force"), "{}", log(&ui));
+        press(&mut ui, "Rollback OS");
+        press(&mut ui, "Roll Back");
+        assert!(log(&ui).ends_with("koon-rollback bootc rollback"), "{}", log(&ui));
+        with(&mut ui, |app| drop(app.finished(Action::RebuildDriver, 0)));
+        assert!(ui.app.resolved && ui.app.offer_reboot);
 
-        let mut app = dialog(GPU_DRIVER, Lang::Tr);
-        snapshot(app.view(), SIZE, &app.theme(), "alert-gpu-driver-tr");
-        assert_eq!(press(&mut app, "Ekran Kartı Sürücüsünü Derle"), 1);
+        let mut ui = dialog(GPU_DRIVER, Lang::Tr);
+        assert_eq!(press(&mut ui, "Ekran Kartı Sürücüsünü Derle"), 1);
     }
 
     #[test]
     fn overheating_dialog_offers_power_saver_and_performance() {
-        let mut app = dialog(OVERHEATING, Lang::En);
-        assert_shows(app.view(), SIZE, "The processor is overheating");
-        assert_shows(app.view(), SIZE, "CPU temperature: 96 °C");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-overheating");
-        assert_eq!(press(&mut app, "Use Power Saver"), 1);
-        assert!(app.log_text().ends_with("powerprofilesctl set power-saver"), "{}", app.log_text());
-        assert_eq!(press(&mut app, "Open Kōon Performance"), 1);
-        assert!(app.log_text().ends_with("would open Kōon Performance"));
+        let mut ui = dialog(OVERHEATING, Lang::En);
+        ui.assert_shows("The processor is overheating");
+        ui.assert_shows("CPU temperature: 96 °C");
+        assert_eq!(press(&mut ui, "Use Power Saver"), 1);
+        assert!(log(&ui).ends_with("powerprofilesctl set power-saver"), "{}", log(&ui));
+        assert_eq!(press(&mut ui, "Open Kōon Performance"), 1);
+        assert!(log(&ui).ends_with("would open Kōon Performance"));
 
         // Switching profiles is not reported as having fixed it.
-        let _ = app.finished(Action::PowerSaver, 0);
-        assert!(!app.resolved);
-        assert!(app.status.as_ref().unwrap().1.starts_with("Power Saver is on."));
+        with(&mut ui, |app| drop(app.finished(Action::PowerSaver, 0)));
+        assert!(!ui.app.resolved);
+        assert!(ui.app.status.as_ref().unwrap().1.starts_with("Power Saver is on."));
 
         // A real dialog without koon-perf or power profiles hides both.
-        app.dry_run = false;
-        assert_eq!(app.actions(), [Action::Dismiss]);
-        app.tools.koon_perf = true;
-        assert_eq!(app.actions(), [Action::OpenPerformance, Action::Dismiss]);
+        ui.app.dry_run = false;
+        assert_eq!(ui.app.actions(), [Action::Dismiss]);
+        ui.app.tools.koon_perf = true;
+        assert_eq!(ui.app.actions(), [Action::OpenPerformance, Action::Dismiss]);
 
-        let app = dialog(OVERHEATING, Lang::Tr);
-        assert_shows(app.view(), SIZE, "İşlemci aşırı ısınıyor");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-overheating-tr");
+        let ui = dialog(OVERHEATING, Lang::Tr);
+        ui.assert_shows("İşlemci aşırı ısınıyor");
     }
 
     #[test]
     fn memory_and_drive_dialogs() {
-        let mut app = dialog(MEMORY, Lang::En);
-        assert_shows(app.view(), SIZE, "Memory is almost full");
-        press(&mut app, "Technical Details");
-        assert!(app.log_text().contains("firefox"));
-        snapshot(app.view(), SIZE, &app.theme(), "alert-memory");
+        let mut ui = dialog(MEMORY, Lang::En);
+        ui.assert_shows("Memory is almost full");
+        press(&mut ui, "Technical Details");
+        assert!(log(&ui).contains("firefox"));
 
-        let app = dialog(DRIVE, Lang::En);
-        assert_shows(app.view(), SIZE, "Drive health warning");
-        assert_shows(app.view(), SIZE, "Example SSD 1TB");
-        assert_eq!(app.actions(), [Action::Dismiss]);
-        snapshot(app.view(), SIZE, &app.theme(), "alert-drive");
+        let ui = dialog(DRIVE, Lang::En);
+        ui.assert_shows("Drive health warning");
+        ui.assert_shows("Example SSD 1TB");
+        assert_eq!(ui.app.actions(), [Action::Dismiss]);
     }
 
     #[test]
     fn turkish_dialog() {
-        let mut app = dialog(OS_UPDATE, Lang::Tr);
-        assert_shows(app.view(), SIZE, "Arka plan sistem güncellemesi başarısız oldu");
-        press(&mut app, "Teknik Ayrıntılar");
-        snapshot(app.view(), SIZE, &app.theme(), "alert-os-update-tr");
-        press(&mut app, "Güncellemeyi Yeniden Dene");
-        assert!(app.log_text().ends_with("bootc upgrade"));
+        let mut ui = dialog(OS_UPDATE, Lang::Tr);
+        ui.assert_shows("Arka plan sistem güncellemesi başarısız oldu");
+        press(&mut ui, "Teknik Ayrıntılar");
+        assert!(ui.app.details_open);
+        press(&mut ui, "Güncellemeyi Yeniden Dene");
+        assert!(log(&ui).ends_with("bootc upgrade"));
     }
 
     #[test]
     fn os_actions_wait_for_the_system_state() {
-        let (mut app, _) = App::new(Payload::parse(OS_UPDATE).unwrap(), Lang::En, true);
-        app.tools = Tools::default();
-        assert!(click(app.view(), SIZE, "Retry Update").is_empty());
-        let _ = app.update(Message::SystemLoaded(None));
-        assert_eq!(click(app.view(), SIZE, "Retry Update").len(), 1);
+        let mut ui = unread(OS_UPDATE, Lang::En);
+        assert!(ui.press("Retry Update").is_empty());
+        ui.send(Message::SystemLoaded(None));
+        assert_eq!(ui.press("Retry Update").len(), 1);
     }
 
     #[test]
     fn dismissed_password_prompt_is_not_an_error() {
-        let mut app = dialog(BLUETOOTH, Lang::En);
-        let _ = app.finished(Action::RestartService, PKEXEC_DISMISSED);
-        assert!(matches!(app.status, Some((BadgeKind::Idle, _))));
-        assert!(!app.resolved);
+        let mut ui = dialog(BLUETOOTH, Lang::En);
+        with(&mut ui, |app| drop(app.finished(Action::RestartService, PKEXEC_DISMISSED)));
+        assert!(matches!(ui.app.status, Some((Kind::Idle, _))));
+        assert!(!ui.app.resolved);
+        ui.assert_shows("Bluetooth stopped working");
     }
 }

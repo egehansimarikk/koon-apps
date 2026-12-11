@@ -1,19 +1,20 @@
 # koon-apps
 
-Native desktop utilities for **Kōon OS**, written in Rust with [Iced](https://iced.rs) 0.14. The six apps share one glassmorphic theme, take their accent colour from the current wallpaper, and expose state to the rest of the desktop over D-Bus.
+Native desktop utilities for **Kōon OS**, written in Rust. Kōon Hub and Kōon Welcome use [Slint](https://slint.dev) 1.19 and a shared Material You 3 library (`crates/koon-m3`: tonal surfaces on `#0b0e17`, Kōon Sky `#38bdf8` accent, light and dark modes, no shadows or blur, so they draw the same with OpenGL or Slint's software renderer). The other apps use [Iced](https://iced.rs) 0.14. All of them take their accent colour from the current wallpaper and expose state to the rest of the desktop over D-Bus.
 
 ## Applications
 
 | App | Purpose | D-Bus name | CLI flags | Suggested hotkey |
 | --- | --- | --- | --- | --- |
-| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, game launchers, gaming stack, Widevine for Kōon Browser, error alerts | `org.koon.Hub` | `--alert`, `--watch-errors`, `--background`, `--dry-run`, `--webhid-access VVVV:PPPP` | |
+| `koon-hub` | System updates and rollback (`bootc`), Flatpak updates, setup recipes, game launchers, gaming stack, Widevine for Kōon Browser, error alerts | `org.koon.Hub` | `--tab updates\|apps\|tools`, `--install-pick ID`, `--alert`, `--watch-errors`, `--background`, `--dry-run`, `--webhid-access VVVV:PPPP` | |
+| `koon-welcome` | First-start window: system overview (OS, kernel, CPU, GPU, RAM), quick setup for Kōon DSP, gaming tools and the graphics driver, "Show on startup" | `org.koon.Welcome` | `--autostart`, `--status` | |
 | `koon-perf` | Power profiles, GPU mode, live system telemetry | `org.koon.Perf` | none | |
 | `koon-audio` | Output devices, per-app volume, system-wide 10-band parametric EQ | `org.koon.Audio` | none | |
 | `koon-capture` | Screenshots and instant replay | `org.koon.Capture` | `--fullscreen`, `--region`, `--window`, `--no-clipboard`, `--save-replay`, `--replay-start [SECS]`, `--replay-stop`, `--daemon [SECS]` | `PrintScreen` → `koon-capture --region` |
 | `koon-clip` | Clipboard history and quick notes | `org.koon.Clip` | `--daemon`, `--toggle`, `--show`, `--hide`, `--clear`, `--clear-all` | `Super+V` → `koon-clip --toggle` |
 | `koon-wall` | Wallpaper gallery and accent palette | `org.koon.Wall` | `--set PATH`, `--restore`, `--reset`, `--palette PATH` | |
 
-`koon-hub`, `koon-capture`, `koon-clip` and `koon-wall` also accept `-h`/`--help` and `-V`/`--version`. Run any of the six without arguments to open its window.
+`koon-hub`, `koon-welcome`, `koon-capture`, `koon-clip` and `koon-wall` also accept `-h`/`--help` and `-V`/`--version`. Run any of the seven without arguments to open its window.
 
 **Hotkeys are not registered by the apps.** Bind them in your compositor or desktop settings. For example, in Hyprland:
 
@@ -24,15 +25,21 @@ bind = SUPER, V, exec, koon-clip --toggle
 
 ### System maintenance and error alerts
 
-`koon-hub` opens on **System & Maintenance**: the booted, staged and previous system images, **Check & Stage Update** (`bootc upgrade`, then `flatpak update`), **Rollback to Previous Version**, and the `ujust` setup recipes (Secure Boot key, gaming, codecs, boot options, audio). Privileged steps ask for a password through the desktop's polkit agent. A system with layered `rpm-ostree` packages is updated with `rpm-ostree` instead.
+`koon-hub` has three tabs (`--tab` picks the first one):
+
+- **Updates**: the booted, staged and previous system images, pending OS and Flatpak updates, and **Check & Stage Update** (`bootc upgrade`, then `flatpak update -y`). While they download, a card shows the amount (`418 MB / 1.42 GB`, or `Downloaded: 418 MB` with a layer or package count when the total is unknown), the speed every 500 ms (`14.6 MB/s`, from the tool's own byte counter or else the network interfaces' received bytes, smoothed), a progress bar and percentage, and the elapsed time; the full output is in a drawer below. **Pause** stops the updater's process group (`SIGSTOP`; the clock and the speed stop, and the speed reads `0.0 MB/s — Paused`), **Resume** continues it (`SIGCONT`), and if the connection dropped meanwhile, the updater is restarted and continues from the layers it already has. **Cancel** stops it cleanly (`SIGTERM`, then `rpm-ostree cancel` where that applies), so no lock is left behind. **Restart and Apply** reboots into the staged image. The OS update runs as `pkexec koon-hub --system-upgrade bootc|rpm-ostree`, a small privileged helper that runs the updater, reports progress as JSON lines and obeys pause, resume and cancel from the hub.
+- **Apps** (Kōon Picks): one-click install, update and removal of Kōon DSP, Neiro and Nocturne from their GitHub releases, Steam, Heroic, Lutris, ProtonUp-Qt, OBS Studio, Vesktop and VLC from Flathub, AppImages and archives from a file, and Widevine.
+- **Tools**: `ujust` quick actions (gaming setup, switching an older NVIDIA card to `nouveau`, the Hi-Res audio buffer, GPU check, Secure Boot key, codecs, boot options), **Roll Back** (`bootc rollback`), the gaming stack and certificates.
+
+Privileged steps ask for a password through the desktop's polkit agent. A system with layered `rpm-ostree` packages is updated with `rpm-ostree` instead.
 
 `koon-hub --watch-errors` watches `bootc-fetch-apply-updates`, `supergfxd`, `nvidia-powerd`, `bluetooth` and `NetworkManager`, and the user's `pipewire`, `pipewire-pulse` and `wireplumber`. When one fails it sends a notification and opens a dialog with recovery buttons and the journal. Tasks that fail inside the hub open the same dialog. It uses only systemd, D-Bus and XDG autostart, so it works on any desktop. Compositors that do not run XDG autostart (labwc, for example) must start it themselves.
 
-`koon-hub --background` keeps Kōon Hub in the system tray with no window. About 45 seconds after login and every 4 hours it runs `rpm-ostree upgrade --check` and `flatpak remote-ls --updates`; when it finds an update it has not announced yet, it sends a desktop notification in your language, and clicking the notification or the tray icon opens the hub on **System & Maintenance**. The tray menu has **Open Kōon Hub**, **Check for Updates** and **Quit**. Closing the hub window leaves the tray running (a running update keeps the window, minimised). The **Run in the background** switch on System & Maintenance turns the login autostart on and off. The tray is a StatusNotifierItem: KDE, XFCE, Cinnamon and COSMIC show it, GNOME needs its AppIndicator extension, and notifications work without one. What it announced is remembered in `~/.local/share/koon/hub-notified.json`.
+`koon-hub --background` keeps Kōon Hub in the system tray with no window. About 45 seconds after login and every 4 hours it runs `rpm-ostree upgrade --check` and `flatpak remote-ls --updates`; when it finds an update it has not announced yet, it sends a desktop notification in your language, and clicking the notification or the tray icon opens the hub on **Updates**. The tray menu has **Open Kōon Hub**, **Check for Updates** and **Quit**. Closing the hub window leaves the tray running (a running update keeps the window, minimised). The **Run in the background** switch on the Updates tab turns the login autostart on and off. The tray is a StatusNotifierItem: KDE, XFCE, Cinnamon and COSMIC show it, GNOME needs its AppIndicator extension, and notifications work without one. What it announced is remembered in `~/.local/share/koon/hub-notified.json`.
 
 Once a minute the watcher also checks things no failed unit reports:
 
-- **Disk space** on the system disk (`/sysroot` on ostree and bootc systems, whose `/` is a read-only image that always looks full; `/` elsewhere) and `/var/home`. It warns below 5 GB, or below 10 % while under 20 GB, and is critical below 2 GB. It alerts again after 6 hours, on turning critical, or after another 512 MB is lost. The dialog offers **Clean Caches** (unused Flatpak runtimes, and journals beyond 200 MB) and **Open System & Maintenance**.
+- **Disk space** on the system disk (`/sysroot` on ostree and bootc systems, whose `/` is a read-only image that always looks full; `/` elsewhere) and `/var/home`. It warns below 5 GB, or below 10 % while under 20 GB, and is critical below 2 GB. It alerts again after 6 hours, on turning critical, or after another 512 MB is lost. The dialog offers **Clean Caches** (unused Flatpak runtimes, and journals beyond 200 MB) and **Open Kōon Hub**.
 - **NVIDIA driver.** With an NVIDIA GPU and the proprietary driver installed, it reports a module that is not loaded, a failing `nvidia-smi` (run once per session, never on a suspended GPU) or a failed `akmods` unit. A Secure Boot signature rejection offers **Enroll Secure Boot Key** (`ujust koon-secureboot`); anything else offers **Rebuild GPU Driver** (`akmods --force`) and **Rollback OS**. A GPU switched off with `supergfxctl` or bound to `vfio-pci` is ignored.
 - **Drive health.** S.M.A.R.T. trouble as UDisks2 reports it: an ATA drive that is failing, or an NVMe critical warning. Each is mentioned once a day.
 
@@ -52,9 +59,13 @@ koon-hub --alert --unit pipewire.service --user --dry-run
 
 A payload is JSON with a `kind` of `unit_failed` (with `unit` and `scope`), `os_update_failed`, `flatpak_update_failed`, `rollback_failed`, `layer_reset_failed`, `recipe_failed` (with `recipe`), `install_failed` (with `component`), `low_disk_space` (with `mount`, `free_bytes` and `critical`) `gpu_driver` (with `cause`: `secure_boot` or `driver`), `uninstall_failed` (with `component`), `overheating` (with `sensor`: `cpu` or `gpu`, and `celsius`), `memory_pressure` (with `ram_percent`, and optionally `swap_percent` and `largest`) or `drive_health` (with `model` and `fault`: `temperature`, `backup_memory`, `spare_low`, `failing` or `read_only`), plus optional `exit_code` and `log`.
 
+### Kōon Welcome
+
+`koon-welcome` shows the OS version, kernel, processor, graphics cards and memory, and cards for Kōon DSP (installed with `koon-hub --install-pick koondsp`, or opened when it is there), the gaming tools (`ujust setup-gaming`), the graphics driver (NVIDIA driver loaded, `nouveau`, a card too old for the driver, or Mesa), the Secure Boot key (checked with `mokutil`; **Enroll Key** runs `ujust koon-secureboot`), the WebHID and controller rules (`99-webhid.rules`, an empty `92-viia.rules` override, and the devices the session can open), the developer container (`ujust koon-dev`) and Kōon Hub. The footer links to the project on GitHub, Kreosus and Ko-fi. A second start brings the open window forward. **Show on startup** is stored in `~/.config/koon-os/welcome.conf` (`[Welcome] ShowOnStartup=true|false`), the file the earlier Kōon OS welcome window used; without it, `~/.local/state/koon/welcome-done` means off. The login entry runs `koon-welcome --autostart`, which opens the window only while the switch is on. `koon-welcome --status` prints the overview.
+
 ### Languages
 
-`koon-hub` and Kōon Browser speak English, Turkish, German, Russian, French, Spanish and Japanese. They use the language in `~/.config/koon/locale.json` (`{"schema": 1, "language": "de"}`, or `"auto"`), else `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` or `LANG`, else `/etc/locale.conf`, else English. `koon://settings` in the browser writes that file. The other five apps are in English. Command output and most error details in the hub stay in English too.
+`koon-hub`, `koon-welcome` and Kōon Browser speak English, Turkish, German, Russian, French, Spanish and Japanese. They use the language in `~/.config/koon/locale.json` (`{"schema": 1, "language": "de"}`, or `"auto"`), else `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` or `LANG`, else `/etc/locale.conf`, else English. `koon://settings` in the browser writes that file. The other five apps are in English. Numbers use a decimal point in every language (`14.6 MB/s`). Command output and most error details in the hub stay in English too.
 
 The strings are in `crates/koon-i18n/locales/`; a test checks that every language has the same keys, placeholders and plural forms as English.
 
@@ -63,6 +74,7 @@ The strings are in `crates/koon-i18n/locales/`; a test checks that every languag
 All names are on the session bus, with object paths of the form `/org/koon/<Name>`. A name is available only while its owner is running:
 
 - `org.koon.Hub`, `org.koon.Perf`, `org.koon.Audio`, `org.koon.Wall`: the app itself.
+- `org.koon.Welcome`: the welcome window; its `Activate` method brings it forward.
 - `org.koon.Hub.Watch`: the error watcher (`koon-hub --watch-errors`).
 - `org.koon.Hub.Background`: the tray and update notifier (`koon-hub --background`); its `Quit` method stops it.
 - `org.koon.Capture`: the replay daemon (`koon-capture --daemon`).
@@ -70,12 +82,13 @@ All names are on the session bus, with object paths of the form `/org/koon/<Name
 
 ### Autostart
 
-Three entries are installed to `/etc/xdg/autostart` by a system-wide install:
+Five entries are installed to `/etc/xdg/autostart` by a system-wide install:
 
 - `koon-clip --daemon` records clipboard history.
 - `koon-hub --watch-errors` raises alerts for failed services.
 - `koon-hub --background` runs the tray icon and update notifications.
 - `koon-wall --restore` re-applies the saved wallpaper and accent colour.
+- `koon-welcome --autostart` opens the welcome window while **Show on startup** is on.
 
 ### Files
 
@@ -128,12 +141,13 @@ Both workflows use the self-hosted runner, which needs `curl`, `python3`, `bzip2
 
 | Crate | Role |
 | --- | --- |
-| `crates/koon-ui` | Shared theme, typography, widgets and live accent updates |
+| `crates/koon-m3` | Material You 3 components for Slint (`ui/`), and the runtime the Slint apps share: messages, background tasks and window sync |
+| `crates/koon-ui` | Shared theme, typography, widgets and live accent updates for the Iced apps |
 | `crates/koon-i18n` | Message catalogs and language selection for `koon-hub` and `koon-browser` |
 | `crates/koon-ipc` | D-Bus services, client proxies and shared types (`org.koon.*`) |
 | `crates/koon-sys` | Process execution, XDG paths, atomic writes, `pkexec` elevation (no GUI dependency) |
 | `crates/koon-dist` | Release manifest: binaries, desktop entries, icons and tarball layout, checked by tests |
-| `apps/koon-*` | The six applications, and `koon-browser` |
+| `apps/koon-*` | The seven applications, and `koon-browser` |
 
 ## Runtime dependencies
 
@@ -149,6 +163,7 @@ The apps call external tools. Install the ones for the features you use.
 | `koon-wall` | `swww` or `swaybg` |
 | `koon-perf` | `power-profiles-daemon`, `supergfxctl` (GPU mode), `nvidia-smi` (NVIDIA telemetry) |
 | `koon-browser` | `curl` (update notice); `rpm-ostree` (staged updates); `koon-hub` (WebHID access, Widevine) |
+| `koon-welcome` | `lspci` (graphics card names); `mokutil` (Secure Boot); `koon-hub` (Kōon DSP, opening the hub); `ujust` (gaming tools, Secure Boot key, developer container); `xdg-open` (links) |
 | `koon-hub` | `bootc` and/or `rpm-ostree`, `flatpak`, `pkexec`, `systemctl`, `journalctl`, `df`, `du`; UDisks2 for drive health; `powerprofilesctl` and `koon-perf` for the overheating buttons; `ujust` for the setup recipes; `nvidia-smi` and `akmods` for the driver check and rebuild; `udevadm` for WebHID access; `curl` for Widevine |
 
 ## Building
@@ -156,11 +171,11 @@ The apps call external tools. Install the ones for the features you use.
 Requirements:
 
 - Linux
-- Rust 1.89 or newer
-- `pkg-config` and the development headers for `libxkbcommon`, Wayland and D-Bus. On Debian-based systems:
+- Rust 1.89 or newer; 1.95 or newer for `koon-hub`, `koon-welcome` and `crates/koon-m3` (Slint 1.19)
+- `pkg-config` and the development headers for `libxkbcommon`, Wayland, D-Bus and fontconfig. On Debian-based systems:
 
   ```sh
-  sudo apt-get install pkg-config libxkbcommon-dev libwayland-dev libdbus-1-dev
+  sudo apt-get install pkg-config libxkbcommon-dev libwayland-dev libdbus-1-dev libfontconfig-dev
   ```
 
 ```sh

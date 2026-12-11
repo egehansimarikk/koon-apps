@@ -1,6 +1,6 @@
 //! Release manifest for the Kōon apps.
 //!
-//! The single source of truth for what ships: the six binaries, their
+//! The single source of truth for what ships: the seven binaries, their
 //! desktop entries and icons, the autostart entries and the release tarball
 //! layout.
 //! Tests check `assets/`, the `Makefile`, the workspace and the release
@@ -23,8 +23,9 @@ pub struct App {
     pub no_display: bool,
 }
 
-pub const APPS: [App; 6] = [
+pub const APPS: [App; 7] = [
     App { binary: "koon-hub", app_id: "org.koon.Hub", no_display: false },
+    App { binary: "koon-welcome", app_id: "org.koon.Welcome", no_display: false },
     App { binary: "koon-perf", app_id: "org.koon.Perf", no_display: false },
     App { binary: "koon-audio", app_id: "org.koon.Audio", no_display: false },
     App { binary: "koon-capture", app_id: "org.koon.Capture", no_display: false },
@@ -33,11 +34,13 @@ pub const APPS: [App; 6] = [
 ];
 
 /// Login-time background services: (desktop file stem, command line).
-pub const AUTOSTART: [(&str, &str); 4] = [
+pub const AUTOSTART: [(&str, &str); 5] = [
     ("org.koon.Clip.Daemon", "koon-clip --daemon"),
     ("org.koon.Hub.Background", "koon-hub --background"),
     ("org.koon.Hub.Watch", "koon-hub --watch-errors"),
     ("org.koon.Wall.Restore", "koon-wall --restore"),
+    // Opens the window only while "Show on startup" is on.
+    ("org.koon.Welcome", "koon-welcome --autostart"),
 ];
 
 /// Top-level directory (and file stem) of the release archive.
@@ -293,8 +296,10 @@ mod tests {
                 app.binary
             );
             let main = read(&format!("apps/{}/src/main.rs", app.binary));
+            // Iced apps set it in their window settings, Slint apps in `APP_ID`.
             assert!(
-                main.contains(&format!("application_id: \"{}\"", app.app_id)),
+                main.contains(&format!("application_id: \"{}\"", app.app_id))
+                    || main.contains(&format!("APP_ID: &str = \"{}\"", app.app_id)),
                 "{}: window application_id must be {}",
                 app.binary,
                 app.app_id

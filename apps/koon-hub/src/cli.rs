@@ -19,6 +19,12 @@ Without options, opens the Kōon Hub window.
                        VVVV:PPPP), for browser-based configurators
   --webhid-apply ID    As root: add that device's udev rule (run by
                        --webhid-access through pkexec)
+  --tab NAME           Open the window on updates, apps or tools
+  --install-pick ID    Install or update one of Kōon Picks (koondsp, neiro,
+                       nocturne) without a window
+  --system-upgrade ENGINE
+                       As root: run the system upgrade (bootc or rpm-ostree)
+                       for the window, which pauses and cancels it
   -h, --help           Show this help
   -V, --version        Show the version";
 
@@ -32,9 +38,32 @@ pub enum AlertSource {
     Payload(String),
 }
 
+/// The window's pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Updates,
+    Apps,
+    Tools,
+}
+
+impl Tab {
+    pub const ALL: [Self; 3] = [Self::Updates, Self::Apps, Self::Tools];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Updates => "updates",
+            Self::Apps => "apps",
+            Self::Tools => "tools",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
-    Gui,
+    Gui(Tab),
+    InstallPick(String),
+    SystemUpgrade(crate::bootc::Engine),
     Alert(AlertSource),
     Watch,
     /// System tray icon and periodic update notifications; no window.
@@ -67,6 +96,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
     let mut background = false;
     let (mut unit, mut payload) = (None, None);
     let mut webhid = None;
+    let mut single = None;
+    let mut tab = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -93,10 +124,38 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
                     Mode::WebhidApply(id)
                 });
             }
+            "--tab" => {
+                let value = args.next().ok_or(CliError::MissingValue("--tab"))?;
+                let found = Tab::ALL.into_iter().find(|t| t.name() == value);
+                tab = Some(found.ok_or(CliError::Invalid("--tab takes updates, apps or tools"))?);
+            }
+            "--install-pick" => {
+                let id = args.next().ok_or(CliError::MissingValue("--install-pick"))?;
+                if crate::github::pick(&id).is_none() {
+                    return Err(CliError::Invalid("--install-pick takes koondsp, neiro or nocturne"));
+                }
+                single = Some(Mode::InstallPick(id));
+            }
+            "--system-upgrade" => {
+                let name = args.next().ok_or(CliError::MissingValue("--system-upgrade"))?;
+                let engine = crate::transfer::parse_engine(&name)
+                    .ok_or(CliError::Invalid("--system-upgrade takes bootc or rpm-ostree"))?;
+                single = Some(Mode::SystemUpgrade(engine));
+            }
             _ => return Err(CliError::Unknown(arg)),
         }
     }
 
+    let others = alert || watch || background || dry_run || user || unit.is_some() || payload.is_some();
+    if let Some(mode) = single {
+        if others || webhid.is_some() || tab.is_some() {
+            return Err(CliError::Invalid("--install-pick and --system-upgrade take no other options"));
+        }
+        return Ok(Args { mode, dry_run: false });
+    }
+    if tab.is_some() && (others || webhid.is_some()) {
+        return Err(CliError::Invalid("--tab takes no other options"));
+    }
     if let Some(mode) = webhid {
         if alert || watch || background || dry_run || user || unit.is_some() || payload.is_some() {
             return Err(CliError::Invalid("--webhid-access and --webhid-apply take no other options"));
@@ -129,7 +188,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, CliErr
     } else if background {
         Mode::Background
     } else {
-        Mode::Gui
+        Mode::Gui(tab.unwrap_or_default())
     };
     Ok(Args { mode, dry_run })
 }
@@ -144,7 +203,13 @@ mod tests {
 
     #[test]
     fn modes() {
-        assert_eq!(parse(&[]).unwrap().mode, Mode::Gui);
+        assert_eq!(parse(&[]).unwrap().mode, Mode::Gui(Tab::Updates));
+        assert_eq!(parse(&["--tab", "tools"]).unwrap().mode, Mode::Gui(Tab::Tools));
+        assert_eq!(parse(&["--install-pick", "koondsp"]).unwrap().mode, Mode::InstallPick("koondsp".into()));
+        assert_eq!(
+            parse(&["--system-upgrade", "rpm-ostree"]).unwrap().mode,
+            Mode::SystemUpgrade(crate::bootc::Engine::RpmOstree)
+        );
         assert_eq!(parse(&["--watch-errors"]).unwrap().mode, Mode::Watch);
         assert_eq!(parse(&["--background"]).unwrap().mode, Mode::Background);
         assert_eq!(
@@ -188,6 +253,13 @@ mod tests {
             &["--webhid-apply", "28e9:3256; rm -rf /"],
             &["--webhid-access", "28e9:3256", "--webhid-apply", "28e9:3256"],
             &["--webhid-access", "28e9:3256", "--dry-run"],
+            &["--tab", "games"],
+            &["--tab", "apps", "--background"],
+            &["--install-pick", "easyeffects"],
+            &["--install-pick", "neiro", "--tab", "apps"],
+            &["--system-upgrade", "sh"],
+            &["--system-upgrade"],
+            &["--system-upgrade", "bootc", "--dry-run"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }

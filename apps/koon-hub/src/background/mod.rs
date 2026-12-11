@@ -2,7 +2,7 @@
 //!
 //! It checks for OS and Flatpak updates shortly after login and every four
 //! hours, sends a desktop notification when there is an update it has not
-//! announced yet, and opens the hub on the System & Maintenance tab when the
+//! announced yet, and opens the hub on the Updates tab when the
 //! notification or the tray icon is clicked. Closing the hub window hands over
 //! to this service (see `App::update`, `Message::CloseRequested`).
 //!
@@ -194,7 +194,7 @@ fn announce(title: &'static str, body: String, open: bool, commands: &UnboundedS
     });
 }
 
-/// Opens the running hub on System & Maintenance, or starts one.
+/// Opens the running hub on the Updates tab, or starts one.
 fn open_hub() {
     tokio::spawn(async {
         if let Err(err) = backend::open_maintenance().await {

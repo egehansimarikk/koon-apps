@@ -17,9 +17,72 @@ use serde::Deserialize;
 
 use crate::archive::{self, Installed, Manifest, Origin};
 
-/// The curated "Kōon Seçkisi": (display name, repository).
-pub const CURATED: [(&str, &str); 2] =
-    [("Nocturne", "egehansimarikk/Nocturne"), ("Neiro", "egehansimarikk/Neiro")];
+/// One of Kōon's own apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    pub name: &'static str,
+    pub repo: &'static str,
+    /// What `--install-pick` and the Welcome app call it.
+    pub id: &'static str,
+    /// A `koon-i18n` key.
+    pub description: &'static str,
+    /// An `Icons.named` name.
+    pub icon: &'static str,
+}
+
+/// Kōon Picks. Kōon DSP replaces EasyEffects and JamesDSP.
+pub const CURATED: [Pick; 3] = [
+    Pick {
+        name: "Kōon DSP",
+        repo: "egehansimarikk/koondsp",
+        id: "koondsp",
+        description: "hub.curated.koondsp",
+        icon: "headphones",
+    },
+    Pick {
+        name: "Neiro",
+        repo: "egehansimarikk/Neiro",
+        id: "neiro",
+        description: "hub.curated.neiro",
+        icon: "apps",
+    },
+    Pick {
+        name: "Nocturne",
+        repo: "egehansimarikk/Nocturne",
+        id: "nocturne",
+        description: "hub.curated.nocturne",
+        icon: "apps",
+    },
+];
+
+pub fn pick(id: &str) -> Option<&'static Pick> {
+    CURATED.iter().find(|p| p.id == id)
+}
+
+/// The installed app that came from `pick`'s repository.
+pub fn installed_pick<'a>(apps: &'a [Installed], pick: &Pick) -> Option<&'a Installed> {
+    apps.iter().find(|a| a.manifest.as_ref().is_some_and(|m| m.repo.eq_ignore_ascii_case(pick.repo)))
+}
+
+/// `koon-hub --install-pick ID`: installs or updates one of Kōon Picks
+/// without a window and says what happened.
+pub async fn install_pick(id: &str) -> Result<String, String> {
+    let pick = pick(id).ok_or_else(|| format!("unknown app `{id}`"))?;
+    let release = latest(pick.repo).await?;
+    let apps = archive::list().await;
+    if let Some(app) = installed_pick(&apps, pick) {
+        let manifest = app.manifest.as_ref().ok_or("no_release")?;
+        return match update_for(manifest, &release) {
+            Some(update) => {
+                let app = apply_update(app.slug.clone(), update).await?;
+                Ok(format!("{} updated to {}", app.name, release.tag))
+            }
+            None => Ok(format!("{} {} is installed", app.name, manifest.version)),
+        };
+    }
+    let app = install_release(pick.repo.into(), pick.name.into(), release.clone()).await?;
+    Ok(format!("{} {} installed as ~/.local/bin/{}", app.name, release.tag, app.slug))
+}
 
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(900);

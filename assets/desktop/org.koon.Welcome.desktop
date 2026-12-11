@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Kōon Welcome
+Name[tr]=Kōon Karşılama
+GenericName=Welcome Center
+GenericName[tr]=Karşılama Merkezi
+Comment=System overview and quick setup for Kōon OS
+Comment[tr]=Kōon OS için sistem özeti ve hızlı kurulum
+Exec=koon-welcome
+TryExec=koon-welcome
+Icon=org.koon.Welcome
+Terminal=false
+Categories=System;Settings;
+Keywords=welcome;setup;gaming;audio;driver;
+Keywords[tr]=karşılama;kurulum;oyun;ses;sürücü;
+StartupNotify=true
+StartupWMClass=org.koon.Welcome

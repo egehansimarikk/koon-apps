@@ -14,6 +14,8 @@
 //! [`PerfProxy`] / [`HubProxy`] or the one-shot [`query_perf_state`] /
 //! [`query_system_status`] helpers.
 //!
+//! [`palette`] reads the saved accent palette and follows its changes.
+//!
 //! [`notify`], [`systemd`] and [`udisks`] are small clients for standard
 //! (non-Kōon) services that work on every desktop environment.
 
@@ -23,6 +25,7 @@ pub mod client;
 pub mod clip;
 pub mod hub;
 pub mod notify;
+pub mod palette;
 pub mod perf;
 pub mod systemd;
 pub mod types;

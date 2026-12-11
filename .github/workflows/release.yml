@@ -24,6 +24,16 @@ jobs:
       - name: Add cargo to PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Check the Rust version
+        # Slint 1.19 (koon-hub, koon-welcome) needs Rust 1.95 or newer.
+        run: |
+          rustc --version
+          IFS=. read -r major minor _ <<< "$(rustc --version | cut -d' ' -f2)"
+          if (( major == 1 && minor < 95 )); then
+            echo "::error::Rust 1.95 or newer is needed (Slint 1.19); run 'rustup update stable' on the runner"
+            exit 1
+          fi
+
       - name: Format
         run: cargo fmt --all -- --check
 
@@ -44,6 +54,16 @@ jobs:
 
       - name: Add cargo to PATH
         run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Check the Rust version
+        # Slint 1.19 (koon-hub, koon-welcome) needs Rust 1.95 or newer.
+        run: |
+          rustc --version
+          IFS=. read -r major minor _ <<< "$(rustc --version | cut -d' ' -f2)"
+          if (( major == 1 && minor < 95 )); then
+            echo "::error::Rust 1.95 or newer is needed (Slint 1.19); run 'rustup update stable' on the runner"
+            exit 1
+          fi
 
       - name: Build release binaries and package
         run: make dist

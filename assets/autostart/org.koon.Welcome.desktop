@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Kōon Welcome
+Name[tr]=Kōon Karşılama
+Comment=Opens at login while "Show on startup" is on
+Comment[tr]=“Başlangıçta Göster” açıkken oturum açılışında gelir
+Exec=koon-welcome --autostart
+TryExec=koon-welcome
+Icon=org.koon.Welcome
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-phase=2
