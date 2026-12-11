@@ -12,6 +12,8 @@ koon-sys.workspace = true
 koon-ipc.workspace = true
 koon-i18n.workspace = true
 slint.workspace = true
+# Not used directly: makes Slint load fontconfig at run time (see Cargo.toml).
+fontique.workspace = true
 tokio.workspace = true
 futures.workspace = true
 serde_json.workspace = true

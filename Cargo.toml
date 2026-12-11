@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.89"
@@ -52,6 +52,10 @@ slint = { version = "1.19", default-features = false, features = [
     "unstable-winit-030",
 ] }
 slint-build = "1.19"
+# Slint's font database. It links fontconfig by default, which needs the
+# fontconfig development files at build time; with `fontconfig-dlopen` it
+# loads libfontconfig.so.1 when the app starts instead. Same version as Slint's.
+fontique = { version = "0.12", default-features = false, features = ["fontconfig-dlopen"] }
 # Signals for process groups, without unsafe code.
 rustix = { version = "1", features = ["process"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }

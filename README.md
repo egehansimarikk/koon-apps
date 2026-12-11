@@ -172,11 +172,7 @@ Requirements:
 
 - Linux
 - Rust 1.89 or newer; 1.95 or newer for `koon-hub`, `koon-welcome` and `crates/koon-m3` (Slint 1.19)
-- `pkg-config` and the development headers for `libxkbcommon`, Wayland, D-Bus and fontconfig. On Debian-based systems:
-
-  ```sh
-  sudo apt-get install pkg-config libxkbcommon-dev libwayland-dev libdbus-1-dev libfontconfig-dev
-  ```
+- No system development packages or `pkg-config`: Wayland, xkbcommon and fontconfig are loaded at run time (`libwayland-client.so.0`, `libxkbcommon.so.0`, `libfontconfig.so.1`), so only the libraries themselves need to be installed to run the apps.
 
 ```sh
 make test                # run the tests (all crates but koon-browser)

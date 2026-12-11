@@ -12,8 +12,10 @@ env:
   CARGO_TERM_COLOR: always
 
 # Runs on the persistent self-hosted VDS runner, which already has Rust (with
-# rustfmt and clippy) and the build libraries. Do not add actions that manage
-# ~/.cargo/bin (such as rust-cache): the account is shared with other runners.
+# rustfmt and clippy). The workspace (koon-browser aside) needs no -dev
+# packages or pkg-config: Wayland, xkbcommon and fontconfig are loaded with
+# dlopen when the apps start. Do not add actions that manage ~/.cargo/bin
+# (such as rust-cache): the account is shared with other runners.
 jobs:
   test:
     name: Test
@@ -31,6 +33,22 @@ jobs:
           IFS=. read -r major minor _ <<< "$(rustc --version | cut -d' ' -f2)"
           if (( major == 1 && minor < 95 )); then
             echo "::error::Rust 1.95 or newer is needed (Slint 1.19); run 'rustup update stable' on the runner"
+            exit 1
+          fi
+
+      - name: Check the tag, version and release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        # Fail here, not at the end of the release job.
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          version="$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "koon-hub"))')"
+          if [ "v${version}" != "${tag}" ]; then
+            echo "::error::Tag ${tag} does not match the workspace version ${version} in Cargo.toml"
+            exit 1
+          fi
+          if [ ! -f ".github/release-notes/${tag}.md" ]; then
+            echo "::error::.github/release-notes/${tag}.md is missing"
             exit 1
           fi
 
