@@ -29,7 +29,7 @@ export component WebhidWindow inherits Window {
                 : Tr.t("hub.webhid.allow_access_to_this_device");
         }
         Body { text: Access.device; font-weight: 600; }
-        if Access.phase < 2: Body { text: Tr.t("hub.webhid.website_in_koon_browser_could"); }
+        if Access.phase < 2: Body { text: Tr.t("hub.webhid.website_in_your_browser_could"); }
         if Access.phase < 2: Caption { text: Tr.t("hub.webhid.programs_running_in_your_session"); }
         if Access.phase == 1: Caption { text: Tr.t("hub.webhid.waiting_for_password"); color: Theme.primary; }
         if Access.phase == 2: Body {

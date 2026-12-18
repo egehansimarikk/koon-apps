@@ -20,7 +20,6 @@ use koon_m3::appearance::{Colors, Shared};
 use koon_m3::task::WindowCommand;
 use koon_m3::{Kind, LogBuffer, LogStream, Task};
 use koon_sys::supervise::{Control, JobEvent};
-use koon_sys::widevine::{CdmVersion, cdm_root};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::alert::{self, Failure, Payload, app::PKEXEC_DISMISSED};
@@ -33,11 +32,12 @@ use crate::bootc::{self, Engine, SystemImage};
 use crate::certs::{self, Anchor, Browsers};
 use crate::cli::Tab;
 use crate::github;
+use crate::graphics;
 use crate::launchers::{self, DataSizes, Launcher, Statuses};
+use crate::media;
 use crate::parsers::{JustRecipe, OstreeStatus};
 use crate::recipes::{self, Nouveau, RECIPES, SecureBootOutcome};
 use crate::transfer::{self, Meter, Transfer, Update};
-use crate::widevine;
 
 pub use view::window;
 
@@ -55,7 +55,6 @@ pub enum Confirm {
     Rollback,
     ResetLayers,
     Recipe(usize),
-    InstallWidevine,
     UninstallLauncher(Launcher),
 }
 
@@ -162,10 +161,11 @@ pub enum Message {
     RefreshLaunchers,
     LaunchersLoaded(Result<Statuses, String>),
     LauncherDataLoaded(DataSizes),
-    WidevineLoaded(Option<CdmVersion>),
-    RemoveWidevine,
+    MediaLoaded(Box<media::Status>),
+    RefreshMedia,
+    GraphicsLoaded(Box<graphics::Status>),
+    RefreshGraphics,
     /// The installed version after an install (`Some`) or removal (`None`).
-    WidevineDone(Result<Option<CdmVersion>, String>),
     CertsLoaded(Vec<Anchor>),
     PickCertificate,
     /// `None` when the file picker was closed.
@@ -260,9 +260,10 @@ pub struct App {
     /// The uninstall confirmation's title, which names the app.
     uninstall_title: String,
     /// `None` while checking; then the installed version, if any.
-    widevine: Option<Option<CdmVersion>>,
-    widevine_busy: bool,
-    widevine_error: Option<String>,
+    /// `None` while it is being read.
+    media: Option<media::Status>,
+    /// `None` while it is being read.
+    graphics: Option<graphics::Status>,
     /// `None` while listing.
     certs: Option<Vec<Anchor>>,
     certs_busy: bool,
@@ -329,9 +330,8 @@ impl App {
             launchers: None,
             launcher_data: None,
             uninstall_title: String::new(),
-            widevine: None,
-            widevine_busy: false,
-            widevine_error: None,
+            media: None,
+            graphics: None,
             certs: None,
             certs_busy: false,
             certs_error: None,
@@ -355,7 +355,8 @@ impl App {
             Task::perform(backend::check_updates(tools), |c| Message::UpdatesChecked(Box::new(c))),
             Task::perform(backend::koon_recipes(), Message::RecipesLoaded),
             Task::perform(backend::gaming_status(tools), Message::GamingLoaded),
-            Task::perform(widevine::installed_version(cdm_root()), Message::WidevineLoaded),
+            Task::perform(media::detect(), |status| Message::MediaLoaded(Box::new(status))),
+            Task::perform(graphics::detect(), |status| Message::GraphicsLoaded(Box::new(status))),
             Task::perform(certs::list(), Message::CertsLoaded),
             Task::perform(archive::list(), Message::ArchivesLoaded),
             open,
@@ -667,14 +668,6 @@ impl App {
                 Some(Confirm::ResetLayers) => self.start(JobKind::ResetLayers),
                 Some(Confirm::Recipe(i)) => self.start(JobKind::Recipe(i)),
                 Some(Confirm::UninstallLauncher(l)) => self.start(JobKind::UninstallLauncher(l)),
-                Some(Confirm::InstallWidevine) => {
-                    if self.widevine_busy {
-                        return Task::none();
-                    }
-                    self.widevine_busy = true;
-                    self.widevine_error = None;
-                    Task::perform(widevine::install(cdm_root()), |r| Message::WidevineDone(r.map(Some)))
-                }
                 None => Task::none(),
             },
             Message::Start(kind) => {
@@ -737,39 +730,21 @@ impl App {
                 }
                 Task::perform(backend::gaming_status(self.tools), Message::GamingLoaded)
             }
-            Message::WidevineLoaded(version) => {
-                self.widevine = Some(version);
+            Message::MediaLoaded(status) => {
+                self.media = Some(*status);
                 Task::none()
             }
-            Message::RemoveWidevine => {
-                if self.widevine_busy {
-                    return Task::none();
-                }
-                self.widevine_busy = true;
-                self.widevine_error = None;
-                Task::perform(widevine::remove(cdm_root()), |r| Message::WidevineDone(r.map(|()| None)))
-            }
-            Message::WidevineDone(result) => {
-                self.widevine_busy = false;
-                match result {
-                    Ok(version) => {
-                        let text = match &version {
-                            Some(v) => format!(
-                                "{} {v}. {}",
-                                lang.t("hub.main.widevine_installed"),
-                                lang.t("hub.main.restart_koon_browser_to_use")
-                            ),
-                            None => lang.t("hub.main.widevine_removed_koon_browser_stops").to_owned(),
-                        };
-                        self.notice = Some((Kind::Ok, text));
-                        self.widevine = Some(version);
-                    }
-                    Err(err) => {
-                        tracing::warn!("Widevine: {err}");
-                        self.widevine_error = Some(err);
-                    }
-                }
+            Message::GraphicsLoaded(status) => {
+                self.graphics = Some(*status);
                 Task::none()
+            }
+            Message::RefreshGraphics => {
+                self.graphics = None;
+                Task::perform(graphics::detect(), |status| Message::GraphicsLoaded(Box::new(status)))
+            }
+            Message::RefreshMedia => {
+                self.media = None;
+                Task::perform(media::detect(), |status| Message::MediaLoaded(Box::new(status)))
             }
             Message::CertsLoaded(list) => {
                 self.certs = Some(list);

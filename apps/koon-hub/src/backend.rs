@@ -4,7 +4,7 @@
 //! queries (update checks, recipes, gaming stack). Privileged commands are
 //! wrapped with [`elevate`] so they prompt through polkit instead of a TTY.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use koon_sys::LogStream;
@@ -23,6 +23,9 @@ pub const KOON_JUSTFILE: &str = "/usr/share/ublue-os/just/60-koon.just";
 pub const STEAM_FLATPAK: &str = "com.valvesoftware.Steam";
 const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Exists on systems booted from an ostree deployment, which includes bootc.
+pub const OSTREE_MARKER: &str = "/run/ostree-booted";
 
 /// Which optional tools exist on this system (probed once at startup).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,7 +46,11 @@ pub struct Tools {
 
 impl Tools {
     pub fn detect() -> Self {
-        Self {
+        Self::detect_with(Path::new(OSTREE_MARKER).exists())
+    }
+
+    fn detect_with(image_booted: bool) -> Self {
+        let tools = Self {
             bootc: which("bootc").is_some(),
             rpm_ostree: which("rpm-ostree").is_some(),
             flatpak: which("flatpak").is_some(),
@@ -56,7 +63,16 @@ impl Tools {
             curl: which("curl").is_some(),
             powerprofilesctl: which("powerprofilesctl").is_some(),
             koon_perf: which("koon-perf").is_some(),
-        }
+        };
+        tools.for_boot(image_booted)
+    }
+
+    /// `bootc` and `rpm-ostree` manage the image the system was booted from.
+    /// On any other system (a development machine such as PikaOS, a
+    /// container), even when they are installed they have nothing to
+    /// report, and asking them only produces errors.
+    fn for_boot(self, image_booted: bool) -> Self {
+        Self { bootc: self.bootc && image_booted, rpm_ostree: self.rpm_ostree && image_booted, ..self }
     }
 
     /// `true` if the component's launcher is already on `PATH`.
@@ -513,6 +529,18 @@ mod tests {
         );
         // Steam is never layered; its launcher card installs the Flatpak.
         assert!(install_command_with(Component::Steam, ostree, pkexec).is_none());
+    }
+
+    #[test]
+    fn image_tools_need_an_image_boot() {
+        let tools = Tools { bootc: true, rpm_ostree: true, flatpak: true, ..Tools::default() };
+        assert_eq!(tools.for_boot(true), tools);
+        let off = tools.for_boot(false);
+        assert!(!off.bootc && !off.rpm_ostree, "nothing to manage on a system not booted from an image");
+        assert!(off.flatpak, "other tools are untouched");
+        // With no image tool at all the gate changes nothing.
+        let none = Tools { flatpak: true, ..Tools::default() };
+        assert_eq!(none.for_boot(false), none);
     }
 
     #[test]

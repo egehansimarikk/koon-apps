@@ -29,7 +29,7 @@ fn facts(gpu: GpuState) -> Facts {
 
 fn welcome(lang: Lang, name: &str) -> Ui<App> {
     let (mut app, _) = App::new(Shared::plain(lang), paths(name));
-    app.tools = Tools { koon_hub: true, ujust: true, dsp: None };
+    app.tools = Tools { koon_hub: true, ujust: true, dsp: None, prism: None };
     app.facts = Some(facts(GpuState::Legacy));
     app.checks = Some(Checks { secure_boot: SecureBoot::Missing, webhid: WebHid::None });
     Ui::new(app, window)
@@ -86,6 +86,17 @@ fn installs_koon_dsp_then_opens_it() {
         ..ui.app.tools.clone()
     }));
     assert!(matches!(ui.press("Open").as_slice(), [Message::Open(Card::Dsp)]));
+}
+
+#[test]
+fn prism_card_opens_prism_for_the_import() {
+    let mut ui = welcome(Lang::En, "prism");
+    ui.assert_shows("Import Browser Data");
+    ui.assert_shows("`prism` is not installed.");
+    assert!(!ui.can_click("Open Prism"));
+
+    ui.send(Message::ToolsLoaded(Tools { prism: Some("/usr/bin/prism".into()), ..ui.app.tools.clone() }));
+    assert!(matches!(ui.press("Open Prism").as_slice(), [Message::Open(Card::Prism)]));
 }
 
 #[test]

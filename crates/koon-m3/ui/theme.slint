@@ -19,13 +19,31 @@ export global Theme {
     in property <color> accent-light: #05698f;
     in property <color> on-accent-light: #ffffff;
 
-    out property <color> background: dark ? #0b0e17 : #f4f7fc;
-    out property <color> rail: dark ? #0f1320 : #e9eff8;
-    out property <color> surface: dark ? #131826 : #ffffff;
-    out property <color> surface-high: dark ? #1b2133 : #eef3fa;
-    out property <color> surface-highest: dark ? #262e44 : #dde6f2;
-    out property <color> surface-lowest: dark ? #080a11 : #f4f7fc;
-    out property <color> outline: dark ? #2a3247 : #c9d3e3;
+    // Surface roles per theme. The app sets them from the wallpaper palette
+    // (`koon_m3::appearance::Surfaces`); the values here are the stock look
+    // and must match `Surfaces::DARK` and `Surfaces::LIGHT` (a test checks).
+    in property <color> background-dark: #0b0e17;
+    in property <color> rail-dark: #0f1320;
+    in property <color> surface-dark: #131826;
+    in property <color> surface-high-dark: #1b2133;
+    in property <color> surface-highest-dark: #262e44;
+    in property <color> surface-lowest-dark: #080a11;
+    in property <color> outline-dark: #2a3247;
+    in property <color> background-light: #f4f7fc;
+    in property <color> rail-light: #e9eff8;
+    in property <color> surface-light: #ffffff;
+    in property <color> surface-high-light: #eef3fa;
+    in property <color> surface-highest-light: #dde6f2;
+    in property <color> surface-lowest-light: #f4f7fc;
+    in property <color> outline-light: #c9d3e3;
+
+    out property <color> background: dark ? background-dark : background-light;
+    out property <color> rail: dark ? rail-dark : rail-light;
+    out property <color> surface: dark ? surface-dark : surface-light;
+    out property <color> surface-high: dark ? surface-high-dark : surface-high-light;
+    out property <color> surface-highest: dark ? surface-highest-dark : surface-highest-light;
+    out property <color> surface-lowest: dark ? surface-lowest-dark : surface-lowest-light;
+    out property <color> outline: dark ? outline-dark : outline-light;
 
     out property <color> text: dark ? #e7ebf5 : #131826;
     out property <color> text-muted: dark ? #9ca7bf : #4b566c;

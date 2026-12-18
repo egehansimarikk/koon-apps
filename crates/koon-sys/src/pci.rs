@@ -46,6 +46,46 @@ pub fn all_suspended(devices: &[PathBuf]) -> bool {
         })
 }
 
+/// PCI display controllers (class `0x03…`).
+pub fn display_devices(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let mut devices: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| std::fs::read_to_string(p.join("class")).is_ok_and(|c| c.trim().starts_with("0x03")))
+        .collect();
+    devices.sort();
+    devices
+}
+
+/// A name for each device: from `lspci -mm -D`, else from its vendor.
+pub fn gpu_names(devices: &[PathBuf], lspci: &str) -> Vec<String> {
+    devices
+        .iter()
+        .map(|device| {
+            let slot = device.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            lspci_name(lspci, &slot).unwrap_or_else(|| {
+                let vendor = std::fs::read_to_string(device.join("vendor")).unwrap_or_default();
+                match vendor.trim() {
+                    "0x10de" => "NVIDIA".to_owned(),
+                    "0x1002" => "AMD".to_owned(),
+                    "0x8086" => "Intel".to_owned(),
+                    other => other.to_owned(),
+                }
+            })
+        })
+        .collect()
+}
+
+/// `0000:01:00.0 "VGA compatible controller" "NVIDIA Corporation" "TU106 [GeForce RTX 2060]" …`
+fn lspci_name(lspci: &str, slot: &str) -> Option<String> {
+    let line = lspci.lines().find(|l| l.split_whitespace().next() == Some(slot))?;
+    let fields: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+    let (vendor, device) = (fields.get(1)?, fields.get(2)?);
+    let vendor = vendor.replace(" Corporation", "").replace(", Inc.", "").replace(" [AMD/ATI]", "");
+    Some(format!("{vendor} {device}"))
+}
+
 /// The name of the kernel driver bound to `device`.
 pub fn driver_name(device: &Path) -> Option<String> {
     let target = std::fs::read_link(device.join("driver")).ok()?;
@@ -63,6 +103,20 @@ mod tests {
         std::fs::write(dir.join("class"), format!("{class}\n")).unwrap();
         std::fs::write(dir.join("power/runtime_status"), format!("{status}\n")).unwrap();
         dir
+    }
+
+    #[test]
+    fn names_come_from_lspci_or_the_vendor() {
+        let root = std::env::temp_dir().join(format!("koon-sys-gpu-names-{}", std::process::id()));
+        let nvidia = device(&root, "0000:01:00.0", "0x10de", "0x030000", "active");
+        let intel = device(&root, "0000:00:02.0", "0x8086", "0x038000", "active");
+        device(&root, "0000:00:1f.3", "0x8086", "0x040300", "active");
+        let devices = display_devices(&root);
+        assert_eq!(devices, [intel, nvidia]);
+        let lspci = "0000:01:00.0 \"VGA compatible controller\" \"NVIDIA Corporation\" \"TU106 [GeForce RTX 2060]\" -ra1\n";
+        assert_eq!(gpu_names(&devices, lspci), ["Intel", "NVIDIA TU106 [GeForce RTX 2060]"]);
+        assert_eq!(gpu_names(&devices, ""), ["Intel", "NVIDIA"]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

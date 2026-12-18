@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use koon_sys::pci;
+use koon_sys::pci::{self, display_devices, gpu_names};
 
 /// The overview. `None` where a value could not be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,6 +54,8 @@ pub struct Tools {
     pub ujust: bool,
     /// Kōon DSP as `koon-hub --install-pick` installs it, or on `PATH`.
     pub dsp: Option<PathBuf>,
+    /// The browser, `prism` on `PATH` or `/usr/bin/prism`.
+    pub prism: Option<PathBuf>,
 }
 
 impl Tools {
@@ -63,9 +65,13 @@ impl Tools {
             koon_hub: koon_sys::cmd::which("koon-hub").is_some(),
             ujust: koon_sys::cmd::which("ujust").is_some(),
             dsp: Some(installed).filter(|p| p.is_file()).or_else(|| koon_sys::cmd::which(DSP_BINARY)),
+            prism: koon_sys::cmd::which("prism").or_else(|| koon_sys::cmd::which(PRISM_PATH)),
         }
     }
 }
+
+/// Where the package puts Prism.
+const PRISM_PATH: &str = "/usr/bin/prism";
 
 /// The command `koon-hub --install-pick koondsp` leaves in `~/.local/bin`.
 pub const DSP_BINARY: &str = "koon-dsp";
@@ -130,46 +136,6 @@ pub fn memory(meminfo: &str) -> Option<String> {
         .parse()
         .ok()?;
     Some(format!("{:.1} GiB", kib as f64 / (1024.0 * 1024.0)))
-}
-
-/// PCI display controllers (class `0x03…`).
-pub fn display_devices(root: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
-    let mut devices: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| std::fs::read_to_string(p.join("class")).is_ok_and(|c| c.trim().starts_with("0x03")))
-        .collect();
-    devices.sort();
-    devices
-}
-
-/// A name for each device: from `lspci -mm -D`, else from its vendor.
-pub fn gpu_names(devices: &[PathBuf], lspci: &str) -> Vec<String> {
-    devices
-        .iter()
-        .map(|device| {
-            let slot = device.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            lspci_name(lspci, &slot).unwrap_or_else(|| {
-                let vendor = std::fs::read_to_string(device.join("vendor")).unwrap_or_default();
-                match vendor.trim() {
-                    "0x10de" => "NVIDIA".to_owned(),
-                    "0x1002" => "AMD".to_owned(),
-                    "0x8086" => "Intel".to_owned(),
-                    other => other.to_owned(),
-                }
-            })
-        })
-        .collect()
-}
-
-/// `0000:01:00.0 "VGA compatible controller" "NVIDIA Corporation" "TU106 [GeForce RTX 2060]" …`
-fn lspci_name(lspci: &str, slot: &str) -> Option<String> {
-    let line = lspci.lines().find(|l| l.split_whitespace().next() == Some(slot))?;
-    let fields: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-    let (vendor, device) = (fields.get(1)?, fields.get(2)?);
-    let vendor = vendor.replace(" Corporation", "").replace(", Inc.", "").replace(" [AMD/ATI]", "");
-    Some(format!("{vendor} {device}"))
 }
 
 pub fn gpu_state(any: bool, nvidia: &[PathBuf], nvidia_loaded: bool, nouveau_loaded: bool) -> GpuState {

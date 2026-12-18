@@ -24,14 +24,15 @@ mod bootc;
 mod certs;
 mod cli;
 mod github;
+mod graphics;
 mod health;
 mod launchers;
+mod media;
 mod parsers;
 mod recipes;
 mod transfer;
 mod watch;
 mod webhid;
-mod widevine;
 
 use std::process::ExitCode;
 

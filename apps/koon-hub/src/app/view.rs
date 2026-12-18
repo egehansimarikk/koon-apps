@@ -15,7 +15,9 @@ use crate::backend::{self, Component, Install};
 use crate::bootc::{Image, SystemImage};
 use crate::cli::Tab;
 use crate::github;
+use crate::graphics::{self, Profile, Vendor};
 use crate::launchers::{Launcher, format_size};
+use crate::media;
 use crate::recipes::{self, RECIPES, SecureBootOutcome};
 use crate::transfer::{self, Meter, Transfer};
 use crate::{
@@ -34,6 +36,8 @@ pub(super) struct Models {
     recipe_tiles: Rc<VecModel<Item>>,
     rollback_rows: Rc<VecModel<Item>>,
     gaming_rows: Rc<VecModel<Item>>,
+    media_rows: Rc<VecModel<Item>>,
+    graphics_rows: Rc<VecModel<Item>>,
     cert_rows: Rc<VecModel<Item>>,
     steps: Rc<VecModel<SharedString>>,
     logs: [LogModel<LogRow>; 3],
@@ -52,6 +56,8 @@ pub fn window(app: &App, dispatch: Dispatch<Message>) -> Result<HubWindow, slint
     hub.set_recipe_tiles(m.recipe_tiles.clone().into());
     hub.set_rollback_rows(m.rollback_rows.clone().into());
     hub.set_gaming_rows(m.gaming_rows.clone().into());
+    hub.set_media_rows(m.media_rows.clone().into());
+    hub.set_graphics_rows(m.graphics_rows.clone().into());
     hub.set_cert_rows(m.cert_rows.clone().into());
     hub.set_update_lines(m.logs[0].model());
     hub.set_apps_lines(m.logs[1].model());
@@ -124,6 +130,157 @@ fn describe(image: &Image, lang: Lang) -> String {
     if image.reference.is_empty() { version.to_owned() } else { format!("{version} · {}", image.reference) }
 }
 
+/// The user switched the NVIDIA GPU off with `supergfxctl`, or handed every
+/// NVIDIA card to `vfio-pci` (a virtual machine): its missing driver is
+/// intended. The profile inferred from the hardware does not count, because
+/// a card whose driver failed looks the same.
+fn nvidia_set_aside(status: &graphics::Status) -> bool {
+    let cards = || status.gpus.iter().filter(|g| g.vendor == Vendor::Nvidia);
+    cards().all(|g| g.driver.as_deref() == Some("vfio-pci"))
+        || matches!(status.supergfx.as_deref().map(str::trim), Some("Integrated" | "Vfio"))
+}
+
+pub(super) fn graphics_needs_attention(status: &graphics::Status) -> bool {
+    status.nvidia_driver_missing() && !nvidia_set_aside(status)
+}
+
+/// The rows of the Graphics card: each card, the profile and the NVIDIA driver.
+fn graphics_rows(status: &graphics::Status, lang: Lang) -> Vec<Item> {
+    let profile = status.profile();
+    let hybrid = profile == Profile::Hybrid;
+    let mut rows: Vec<Item> = status
+        .gpus
+        .iter()
+        .map(|gpu| {
+            let driver = match (&gpu.driver, &status.nvidia) {
+                (Some(d), Some(v)) if d == "nvidia" && !v.is_empty() => format!("{d} {v}"),
+                (Some(d), _) => d.clone(),
+                (None, _) => lang.t("hub.graphics.no_driver").to_owned(),
+            };
+            let power = if gpu.suspended() {
+                Some(lang.t("hub.graphics.power_suspended"))
+            } else if gpu.power.as_deref() == Some("active") {
+                Some(lang.t("hub.graphics.power_active"))
+            } else {
+                None
+            };
+            let detail = power.map_or(driver.clone(), |p| format!("{driver} · {p}"));
+            let badge = if gpu.primary {
+                (Kind::Info, lang.t("hub.graphics.primary"))
+            } else if hybrid && gpu.in_use() {
+                (Kind::Idle, lang.t("hub.graphics.on_demand"))
+            } else {
+                (Kind::Idle, "")
+            };
+            let mut row = item(&gpu.name, &detail, badge);
+            row.icon = "chip".into();
+            row
+        })
+        .collect();
+    if status.gpus.is_empty() {
+        return rows;
+    }
+
+    let (name, detail_key) = match &profile {
+        Profile::Single => (lang.t("hub.graphics.profile_single").to_owned(), "hub.graphics.detail_single"),
+        Profile::Integrated => {
+            (lang.t("hub.graphics.profile_integrated").to_owned(), "hub.graphics.detail_integrated")
+        }
+        Profile::Hybrid => (lang.t("hub.graphics.profile_hybrid").to_owned(), "hub.graphics.detail_hybrid"),
+        Profile::Dedicated => {
+            (lang.t("hub.graphics.profile_dedicated").to_owned(), "hub.graphics.detail_dedicated")
+        }
+        Profile::Named(mode) => (mode.clone(), "hub.graphics.detail_named"),
+    };
+    let mut detail = lang.t(detail_key).to_owned();
+    if let (true, Some(command)) = (hybrid && status.nvidia.is_some(), status.offload) {
+        detail = format!("{detail} {}", lang.tf("hub.graphics.offload_hint", &[("command", command)]));
+    }
+    let mut row = item(lang.t("hub.graphics.profile"), &detail, (Kind::Info, &name));
+    row.icon = "tune".into();
+    rows.push(row);
+
+    if status.has_nvidia() {
+        let (badge, detail) = match &status.nvidia {
+            Some(version) => ((Kind::Ok, lang.t("hub.graphics.loaded")), version.clone()),
+            None if nvidia_set_aside(status) => {
+                ((Kind::Idle, lang.t("hub.graphics.reserved")), lang.t("hub.graphics.reserved_detail").into())
+            }
+            None if status.nouveau => {
+                ((Kind::Info, "nouveau"), lang.t("hub.graphics.nouveau_detail").to_owned())
+            }
+            None if status.legacy_nvidia => (
+                (Kind::Warn, lang.t("hub.graphics.unsupported")),
+                lang.t("hub.graphics.unsupported_detail").to_owned(),
+            ),
+            None => (
+                (Kind::Warn, lang.t("hub.graphics.not_loaded")),
+                lang.t("hub.graphics.not_loaded_detail").to_owned(),
+            ),
+        };
+        let mut row = item(lang.t("hub.graphics.nvidia_driver"), &detail, badge);
+        row.icon = "video".into();
+        rows.push(row);
+    }
+    rows
+}
+
+/// The rows of the Media & Codec Status card.
+fn media_rows(status: &media::Status, lang: Lang) -> Vec<Item> {
+    let codecs = |c: Option<media::Codecs>| match c {
+        None => lang.t("hub.media.tool_missing"),
+        Some(media::Codecs { h264: true, aac: true }) => lang.t("hub.media.h264_aac"),
+        Some(media::Codecs { h264: true, aac: false }) => lang.t("hub.media.h264_only"),
+        Some(media::Codecs { h264: false, aac: true }) => lang.t("hub.media.aac_only"),
+        Some(_) => lang.t("hub.media.neither"),
+    };
+    let mut prism = match &status.prism {
+        Some(path) => item("Prism", &path.display().to_string(), (Kind::Ok, lang.t("hub.main.installed"))),
+        None => {
+            item("Prism", lang.t("hub.media.prism_missing"), (Kind::Idle, lang.t("hub.main.not_installed")))
+        }
+    };
+    prism.icon = "video".into();
+
+    let mut runtime = match status.runtimes.last() {
+        Some(name) => item(lang.t("hub.media.runtime"), name, (Kind::Ok, lang.t("hub.main.installed"))),
+        None => {
+            let detail = lang.t(if status.packaged_cef {
+                "hub.media.runtime_packaged"
+            } else {
+                "hub.media.runtime_optional"
+            });
+            item(lang.t("hub.media.runtime"), detail, (Kind::Idle, lang.t("hub.main.not_installed")))
+        }
+    };
+    runtime.icon = "tune".into();
+
+    let mut drm = match status.cdms.first() {
+        Some(cdm) => {
+            let version = cdm.version.as_deref().map(|v| format!("{} {v} · ", lang.t("hub.main.version")));
+            let detail = format!("{}{}", version.unwrap_or_default(), cdm.dir.display());
+            item("Widevine", &detail, (Kind::Ok, lang.t("hub.media.found")))
+        }
+        None => item("Widevine", lang.t("hub.media.drm_none"), (Kind::Idle, lang.t("hub.media.not_found"))),
+    };
+    drm.icon = "key".into();
+
+    let (gstreamer, ffmpeg) = (codecs(status.gstreamer), codecs(status.ffmpeg));
+    let detail = lang.tf("hub.media.system_detail", &[("gstreamer", gstreamer), ("ffmpeg", ffmpeg)]);
+    let any = [status.gstreamer, status.ffmpeg].into_iter().flatten().collect::<Vec<_>>();
+    let badge = if any.iter().any(|c| c.h264 && c.aac) {
+        (Kind::Ok, lang.t("hub.media.h264_aac"))
+    } else if any.iter().any(|c| c.h264 || c.aac) {
+        (Kind::Warn, lang.t("hub.media.partial"))
+    } else {
+        (Kind::Idle, lang.t("hub.media.not_found"))
+    };
+    let mut system = item(lang.t("hub.media.system"), &detail, badge);
+    system.icon = "headphones".into();
+
+    vec![prism, runtime, drm, system]
+}
+
 fn item(name: &str, detail: &str, badge: (Kind, &str)) -> Item {
     Item {
         name: name.into(),
@@ -189,12 +346,6 @@ impl App {
                     RECIPES[i].title.get(lang),
                     RECIPES[i].confirm.map_or("", |c| c.get(lang)),
                     lang.t("hub.main.continue"),
-                    false,
-                ),
-                Confirm::InstallWidevine => (
-                    lang.t("hub.main.install_widevine"),
-                    lang.t("hub.main.widevine_is_closed_source_module"),
-                    lang.t("hub.main.download_and_install"),
                     false,
                 ),
                 Confirm::UninstallLauncher(_) => (
@@ -316,7 +467,7 @@ impl App {
         // The slots of the image.
         let mut image = section((Kind::Idle, ""), "", None);
         let rows = match &self.image {
-            Some(Ok(image)) => self.image_slots(image, lang),
+            Some(Ok(image)) => self.image_slots(image, cx),
             Some(Err(err)) => {
                 image.error =
                     format!("{}: {err}", lang.t("hub.maintenance.system_status_could_not_be")).into();
@@ -405,13 +556,39 @@ impl App {
         row
     }
 
-    fn image_slots(&self, image: &SystemImage, lang: Lang) -> Vec<Item> {
+    /// The three slots of the system image: running, staged and the previous
+    /// one. Rolling back asks for confirmation and a password, like the
+    /// button on the Tools tab.
+    fn image_slots(&self, image: &SystemImage, cx: &mut Ctx<'_>) -> Vec<Item> {
+        let lang = cx.lang;
         let none = || lang.t("hub.maintenance.none").to_owned();
         let staged_badge = if image.staged.is_some() {
             (Kind::Warn, lang.t("hub.maintenance.reboot_to_apply"))
         } else {
             (Kind::Idle, lang.t("hub.maintenance.nothing_staged"))
         };
+        let rollback_badge = if image.rollback_queued || self.rolled_back {
+            (Kind::Warn, lang.t("hub.maintenance.starts_next_boot"))
+        } else if image.rollback.is_some() {
+            (Kind::Ok, lang.t("hub.maintenance.available"))
+        } else {
+            (Kind::Idle, lang.t("hub.maintenance.empty"))
+        };
+        let mut rollback = item(
+            lang.t("hub.maintenance.previous_version_rollback"),
+            &image.rollback.as_ref().map_or_else(none, |i| describe(i, lang)),
+            rollback_badge,
+        );
+        let can_rollback = self.engine().is_some()
+            && !self.rolled_back
+            && image.can_rollback()
+            && self.job.is_none()
+            && !self.checking;
+        rollback.a = cx.act(
+            lang.t("hub.maintenance.rollback_to_previous_version"),
+            ButtonStyle::Outlined,
+            can_rollback.then_some(Message::Ask(Confirm::Rollback)),
+        );
         vec![
             item(
                 lang.t("hub.maintenance.running_now"),
@@ -423,6 +600,7 @@ impl App {
                 &image.staged.as_ref().map_or_else(none, |i| describe(i, lang)),
                 staged_badge,
             ),
+            rollback,
         ]
     }
 
@@ -464,7 +642,7 @@ impl App {
         self.sync_picks(hub, cx);
         self.sync_launchers(hub, cx);
         self.sync_archive(hub, cx);
-        self.sync_widevine(hub, cx);
+        self.sync_media(hub, cx);
     }
 
     fn sync_picks(&self, hub: &Hub<'_>, cx: &mut Ctx<'_>) {
@@ -709,41 +887,46 @@ impl App {
         sync_model(&self.models.archive_rows, rows);
     }
 
-    fn sync_widevine(&self, hub: &Hub<'_>, cx: &mut Ctx<'_>) {
+    fn sync_graphics(&self, hub: &Hub<'_>, cx: &mut Ctx<'_>) {
         let lang = cx.lang;
-        let (badge, detail) = match &self.widevine {
-            None => ((Kind::Idle, "…"), String::new()),
-            Some(Some(v)) => {
-                ((Kind::Ok, lang.t("hub.main.installed")), format!("{} {v}", lang.t("hub.main.version")))
-            }
-            Some(None) => (
-                (Kind::Idle, lang.t("hub.main.not_installed")),
-                lang.t("hub.main.not_included_with_koon_os").into(),
-            ),
+        let refresh = self.graphics.is_some().then_some(Message::RefreshGraphics);
+        hub.set_graphics_refresh(cx.act(lang.t("hub.main.refresh"), ButtonStyle::Plain, refresh));
+        let note = lang.t("hub.graphics.note");
+        let Some(status) = &self.graphics else {
+            hub.set_graphics(section((Kind::Idle, lang.t("hub.main.detecting")), note, None));
+            sync_model(&self.models.graphics_rows, Vec::new());
+            return;
         };
-        let mut errors = Vec::new();
-        if !self.tools.curl {
-            errors.push(lang.t("hub.main.curl_is_not_installed").to_owned());
-        }
-        if let Some(err) = &self.widevine_error {
-            errors.push(format!("{} {err}", lang.t("hub.main.failed_prefix")));
-        }
-        let error = errors.join("\n");
-        hub.set_widevine(section(badge, lang.t("hub.main.koon_browser_plays_most_web"), Some(&error)));
-        let mut row = item("Widevine", &detail, (Kind::Idle, ""));
-        row.icon = "key".into();
-        row.a = match &self.widevine {
-            _ if self.widevine_busy => cx.busy(lang.t("hub.main.working"), ButtonStyle::Tonal),
-            Some(Some(_)) => {
-                cx.act(lang.t("hub.main.remove"), ButtonStyle::Outlined, Some(Message::RemoveWidevine))
-            }
-            _ => {
-                let ready = self.tools.curl && self.job.is_none();
-                let message = ready.then_some(Message::Ask(Confirm::InstallWidevine));
-                cx.act(lang.t("hub.main.install_widevine_button"), ButtonStyle::Filled, message)
-            }
+        let badge = if status.gpus.is_empty() {
+            (Kind::Idle, lang.t("hub.graphics.none_found"))
+        } else if graphics_needs_attention(status) {
+            (Kind::Warn, lang.t("hub.graphics.attention"))
+        } else {
+            (Kind::Ok, lang.t("common.ready"))
         };
-        hub.set_widevine_row(row);
+        hub.set_graphics(section(badge, note, None));
+        sync_model(&self.models.graphics_rows, graphics_rows(status, lang));
+    }
+
+    fn sync_media(&self, hub: &Hub<'_>, cx: &mut Ctx<'_>) {
+        let lang = cx.lang;
+        let refresh = self.media.is_some().then_some(Message::RefreshMedia);
+        hub.set_media_refresh(cx.act(lang.t("hub.main.refresh"), ButtonStyle::Plain, refresh));
+        let note = lang.t("hub.media.note");
+        let Some(status) = &self.media else {
+            hub.set_media(section((Kind::Idle, lang.t("hub.main.detecting")), note, None));
+            sync_model(&self.models.media_rows, Vec::new());
+            return;
+        };
+        let ready = status.ready();
+        let badge = if ready == 3 {
+            (Kind::Ok, lang.t("common.ready").to_owned())
+        } else {
+            let (ready, all) = (ready.to_string(), "3".to_owned());
+            (Kind::Idle, lang.tf("hub.main.n_of_m_installed", &[("installed", &ready), ("all", &all)]))
+        };
+        hub.set_media(section((badge.0, &badge.1), note, None));
+        sync_model(&self.models.media_rows, media_rows(status, lang));
     }
 
     // --- Tools ---------------------------------------------------------------
@@ -823,6 +1006,7 @@ impl App {
         sync_model(&self.models.rollback_rows, vec![row]);
 
         self.sync_gaming(hub, cx);
+        self.sync_graphics(hub, cx);
         self.sync_certs(hub, cx);
     }
 

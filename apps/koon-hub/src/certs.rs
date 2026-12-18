@@ -7,7 +7,7 @@
 //! 2. One `pkexec` call copies the PEM into [`ANCHORS_DIR`] and runs
 //!    `update-ca-trust extract`.
 //! 3. With `certutil` (`nss-tools`) present, the certificate is added to
-//!    the Chromium / Kōon Browser store (`~/.pki/nssdb`, created when
+//!    the Chromium / Prism store (`~/.pki/nssdb`, created when
 //!    missing) and to every Firefox profile (`~/.mozilla/firefox/*/cert9.db`).
 //!    Without `certutil` the system step still completes and the result says
 //!    that browser registration was skipped.

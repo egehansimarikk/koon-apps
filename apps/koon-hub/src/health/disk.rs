@@ -26,8 +26,6 @@ const FURTHER_DROP: u64 = 512 * MIB;
 const REARM_MARGIN: u64 = GIB;
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
-/// Exists on systems deployed through ostree (including bootc).
-const OSTREE_MARKER: &str = "/run/ostree-booted";
 const VAR_HOME: &str = "/var/home";
 /// Every path that may be checked, and so may appear in an alert.
 pub const CHECKED_PATHS: [&str; 3] = ["/", "/sysroot", VAR_HOME];
@@ -106,7 +104,7 @@ async fn df(paths: &[&str]) -> Vec<Filesystem> {
 }
 
 pub async fn read_filesystems() -> Vec<Filesystem> {
-    df(&checked_paths(Path::new(OSTREE_MARKER).exists(), Path::new(VAR_HOME).is_dir())).await
+    df(&checked_paths(Path::new(crate::backend::OSTREE_MARKER).exists(), Path::new(VAR_HOME).is_dir())).await
 }
 
 /// The filesystem holding `path` now.

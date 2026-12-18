@@ -5,6 +5,7 @@ pub use koon_m3::testing::Ui;
 use koon_sys::supervise::{Phase, Progress};
 use slint::ComponentHandle;
 
+use super::view::graphics_needs_attention;
 use super::*;
 use crate::Hub;
 use crate::bootc::Image;
@@ -170,11 +171,41 @@ fn without_bootc_or_rpm_ostree_only_apps_update() {
     ui.app.tools = Tools { flatpak: true, ..Tools::default() };
     ui.app.image = None;
     ui.app.sync(&ui.window);
-    ui.assert_shows("This is not an atomic system: neither bootc nor rpm-ostree is installed.");
+    ui.assert_shows(Lang::En.t("hub.maintenance.this_is_not_atomic_system"));
     ui.send(Message::SelectTab(Tab::Tools));
     assert!(!ui.can_click("Rollback to Previous Version"));
     ui.send(Message::StageUpdate);
     assert_eq!(running(&ui), Some(JobKind::UpdateFlatpak));
+}
+
+#[test]
+fn updates_card_lists_the_rollback_slot() {
+    let mut ui = hub(Lang::En);
+    ui.assert_shows("Previous version (rollback)");
+    ui.assert_shows("45.20261128 · ghcr.io/koon/koon-os-kde:latest");
+    ui.assert_shows("Available");
+    // The button asks first; nothing runs until it is confirmed.
+    ui.click("Rollback to Previous Version");
+    assert_eq!(ui.app.confirm, Some(Confirm::Rollback));
+    ui.click("Cancel");
+    assert_eq!(running(&ui), None);
+
+    // Already queued: shown as such, and it cannot be queued again.
+    ui.app.image = Some(Ok(SystemImage {
+        booted: image("45.20261128"),
+        rollback: Some(image("45.20261202")),
+        rollback_queued: true,
+        ..SystemImage::default()
+    }));
+    ui.app.sync(&ui.window);
+    ui.assert_shows("Starts next boot");
+    assert!(!ui.can_click("Rollback to Previous Version"));
+
+    // Nothing to go back to.
+    ui.app.image = Some(Ok(SystemImage { booted: image("45.20261202"), ..SystemImage::default() }));
+    ui.app.sync(&ui.window);
+    ui.assert_shows("Empty");
+    assert!(!ui.can_click("Rollback to Previous Version"));
 }
 
 #[test]
@@ -361,22 +392,129 @@ fn archive_install_from_a_file() {
 }
 
 #[test]
-fn widevine_asks_then_reports() {
+fn media_card_reports_without_changing_anything() {
     let mut ui = apps(Lang::En);
-    ui.app.tools.curl = true;
-    ui.send(Message::WidevineLoaded(None));
-    ui.assert_shows("Media & DRM Support");
-    ui.click("Install Widevine");
-    assert_eq!(ui.app.confirm, Some(Confirm::InstallWidevine));
-    ui.assert_shows("Download and Install");
-    ui.send(Message::ConfirmDismissed);
+    ui.app.media = None;
+    ui.send(Message::RefreshMedia);
+    ui.assert_shows("Media & Codec Status");
+    assert!(ui.app.media.is_none());
 
-    let version = CdmVersion::parse("4.10.3112.0");
-    ui.send(Message::WidevineDone(Ok(version.clone())));
-    assert_eq!(ui.app.widevine, Some(version));
-    ui.assert_shows("Version 4.10.3112.0");
-    ui.send(Message::WidevineDone(Err("the download does not match its SHA-512".into())));
-    ui.assert_shows("Failed: the download does not match its SHA-512");
+    // Nothing installed: every row says so, and no button but Refresh exists.
+    ui.send(Message::MediaLoaded(Box::default()));
+    ui.assert_shows("Prism");
+    ui.assert_shows("Widevine");
+    ui.assert_shows("Not found");
+    ui.assert_shows("0/3 installed");
+
+    let status = media::Status {
+        prism: Some("/usr/bin/prism".into()),
+        runtimes: vec!["v1.2.0-abcd1234".into()],
+        cdms: vec![media::Cdm {
+            dir: "/opt/google/chrome/WidevineCdm".into(),
+            version: Some("4.10.2891.0".into()),
+        }],
+        gstreamer: Some(media::Codecs { h264: true, aac: true }),
+        ffmpeg: None,
+        ..media::Status::default()
+    };
+    ui.send(Message::MediaLoaded(Box::new(status)));
+    ui.assert_shows("/usr/bin/prism");
+    ui.assert_shows("v1.2.0-abcd1234");
+    ui.assert_shows("Version 4.10.2891.0 · /opt/google/chrome/WidevineCdm");
+    ui.assert_shows("GStreamer: H.264 + AAC · FFmpeg: not installed");
+    ui.assert_shows("Ready");
+}
+
+fn gpu(
+    name: &str,
+    vendor: graphics::Vendor,
+    driver: Option<&str>,
+    primary: bool,
+    power: &str,
+) -> graphics::Gpu {
+    graphics::Gpu {
+        name: name.into(),
+        vendor,
+        driver: driver.map(str::to_owned),
+        primary,
+        power: Some(power.into()),
+    }
+}
+
+#[test]
+fn graphics_card_describes_a_hybrid_laptop() {
+    use graphics::Vendor::{Intel, Nvidia};
+    let mut ui = hub(Lang::En);
+    ui.send(Message::SelectTab(Tab::Tools));
+    ui.send(Message::GraphicsLoaded(Box::default()));
+    ui.assert_shows("Graphics & GPU Drivers");
+    ui.assert_shows("No graphics card");
+
+    let status = graphics::Status {
+        gpus: vec![
+            gpu("Intel Raptor Lake-P [UHD Graphics]", Intel, Some("i915"), true, "active"),
+            gpu("NVIDIA AD107M [GeForce RTX 4060 Max-Q]", Nvidia, Some("nvidia"), false, "suspended"),
+        ],
+        nvidia: Some("595.58.03".into()),
+        offload: Some("prime-run"),
+        ..graphics::Status::default()
+    };
+    ui.send(Message::GraphicsLoaded(Box::new(status)));
+    ui.assert_shows("Intel Raptor Lake-P [UHD Graphics]");
+    ui.assert_shows("i915 · active");
+    ui.assert_shows("nvidia 595.58.03 · idle, powered down");
+    ui.assert_shows("Hybrid");
+    ui.assert_shows("595.58.03");
+    ui.assert_shows(
+        "The integrated GPU draws the desktop; the discrete GPU works on demand. \
+         Run a program on the discrete GPU with “prime-run <program>”.",
+    );
+    ui.assert_shows("Ready");
+}
+
+#[test]
+fn graphics_card_flags_a_missing_nvidia_driver_unless_intended() {
+    use graphics::Vendor::{Intel, Nvidia};
+    let mut ui = hub(Lang::En);
+    ui.send(Message::SelectTab(Tab::Tools));
+    let intel = gpu("Intel", Intel, Some("i915"), true, "active");
+
+    // No driver for the NVIDIA card: needs attention.
+    let broken = graphics::Status {
+        gpus: vec![intel.clone(), gpu("NVIDIA", Nvidia, None, false, "active")],
+        ..graphics::Status::default()
+    };
+    assert!(graphics_needs_attention(&broken));
+    ui.send(Message::GraphicsLoaded(Box::new(broken)));
+    ui.assert_shows("Needs attention");
+    ui.assert_shows("Not loaded");
+
+    // Switched off with supergfxctl, or given to a virtual machine: intended.
+    let off = graphics::Status {
+        gpus: vec![intel.clone(), gpu("NVIDIA", Nvidia, None, false, "active")],
+        supergfx: Some("Integrated".into()),
+        ..graphics::Status::default()
+    };
+    assert!(!graphics_needs_attention(&off));
+    let vfio = graphics::Status {
+        gpus: vec![intel.clone(), gpu("NVIDIA", Nvidia, Some("vfio-pci"), false, "active")],
+        ..graphics::Status::default()
+    };
+    assert!(!graphics_needs_attention(&vfio));
+    ui.send(Message::GraphicsLoaded(Box::new(vfio)));
+    ui.assert_shows("Reserved");
+
+    // Without NVIDIA hardware there is nothing to be missing.
+    let plain = graphics::Status { gpus: vec![intel], ..graphics::Status::default() };
+    assert!(!graphics_needs_attention(&plain));
+    ui.send(Message::GraphicsLoaded(Box::new(plain)));
+    ui.assert_shows("Single GPU");
+    ui.assert_shows("Ready");
+
+    // Refreshing clears the card until the new answer arrives.
+    ui.send(Message::RefreshGraphics);
+    assert!(ui.app.graphics.is_none());
+    ui.assert_shows("Detecting…");
 }
 
 #[test]

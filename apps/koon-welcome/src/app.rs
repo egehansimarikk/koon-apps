@@ -33,13 +33,23 @@ pub enum Card {
     Gpu,
     SecureBoot,
     WebHid,
+    /// Opens Prism, where bookmarks, passwords and history are imported.
+    Prism,
     Dev,
     Updates,
 }
 
 impl Card {
-    const ALL: [Self; 7] =
-        [Self::Dsp, Self::Gaming, Self::Gpu, Self::SecureBoot, Self::WebHid, Self::Dev, Self::Updates];
+    const ALL: [Self; 8] = [
+        Self::Dsp,
+        Self::Gaming,
+        Self::Gpu,
+        Self::SecureBoot,
+        Self::WebHid,
+        Self::Prism,
+        Self::Dev,
+        Self::Updates,
+    ];
 
     /// What its main button runs, for the cards that run something here.
     fn command(self) -> Option<CommandSpec> {
@@ -49,7 +59,7 @@ impl Card {
             // Asks for the password through polkit when there is no terminal.
             Self::SecureBoot => Some(CommandSpec::new("ujust", &["koon-secureboot"])),
             Self::Dev => Some(CommandSpec::new("ujust", &["koon-dev"])),
-            Self::Gpu | Self::WebHid | Self::Updates => None,
+            Self::Gpu | Self::WebHid | Self::Prism | Self::Updates => None,
         }
     }
 }
@@ -218,6 +228,12 @@ impl App {
                 None => Task::none(),
             },
             Card::Gpu => launch("koon-hub".into(), &["--tab", "tools"]),
+            // Prism has no import switch on its command line: it opens, and
+            // the import is in its settings or first-run setup.
+            Card::Prism => match &self.tools.prism {
+                Some(path) => launch(path.to_string_lossy().into_owned(), &[]),
+                None => Task::none(),
+            },
             Card::Updates => launch("koon-hub".into(), &["--tab", "updates"]),
             Card::Gaming | Card::SecureBoot | Card::WebHid | Card::Dev => Task::none(),
         }
@@ -281,6 +297,7 @@ impl App {
             Card::WebHid => {
                 ("welcome.webhid_title", self.check_text(|c| webhid_text(&c.webhid, lang)), "usb")
             }
+            Card::Prism => ("welcome.prism_title", lang.t("welcome.prism_text").to_owned(), "video"),
             Card::Dev => ("welcome.dev_title", lang.t("welcome.dev_text").to_owned(), "tools"),
             Card::Updates => ("welcome.updates_title", lang.t("welcome.updates_text").to_owned(), "system"),
         };
@@ -293,6 +310,7 @@ impl App {
                 need(self.tools.ujust, "ujust")
             }
             Card::Gpu | Card::Updates => need(self.tools.koon_hub, "koon-hub"),
+            Card::Prism => need(self.tools.prism.is_some(), "prism"),
             Card::Dsp | Card::SecureBoot | Card::WebHid => None,
         };
         let main = match card {
@@ -324,6 +342,12 @@ impl App {
                 ButtonStyle::Outlined,
                 self.checks.is_some().then_some(Message::Recheck),
                 self.checks.is_none(),
+            ),
+            Card::Prism => act(
+                lang.t("welcome.prism_button"),
+                ButtonStyle::Tonal,
+                lacking.is_none().then_some(Message::Open(card)),
+                false,
             ),
             Card::Dev => act(
                 lang.t("welcome.dev_button"),

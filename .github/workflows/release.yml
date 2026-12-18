@@ -12,7 +12,7 @@ env:
   CARGO_TERM_COLOR: always
 
 # Runs on the persistent self-hosted VDS runner, which already has Rust (with
-# rustfmt and clippy). The workspace (koon-browser aside) needs no -dev
+# rustfmt and clippy). The workspace needs no -dev
 # packages or pkg-config: Wayland, xkbcommon and fontconfig are loaded with
 # dlopen when the apps start. Do not add actions that manage ~/.cargo/bin
 # (such as rust-cache): the account is shared with other runners.
@@ -56,10 +56,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --exclude koon-browser --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --exclude koon-browser --locked
+        run: cargo test --workspace --locked
 
   release:
     name: Build & publish

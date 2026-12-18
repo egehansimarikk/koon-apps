@@ -3,7 +3,8 @@
 //!
 //! * `ui/koon.slint` holds the theme and the components. Apps import it as
 //!   `@koon`; their `build.rs` maps that name to the file.
-//! * [`appearance`] resolves light or dark and the wallpaper accent.
+//! * [`appearance`] resolves light or dark, the wallpaper accent and the
+//!   surface colours tinted by it ([`appearance::Surfaces`]).
 //! * [`task`] and [`runtime`] run an app as *message → state → window*: all
 //!   state lives in one struct, background work returns messages, and after
 //!   each batch of messages the window's properties are brought up to date.
@@ -94,6 +95,21 @@ macro_rules! ui_bindings {
             theme.set_on_accent_dark(colors.dark.on_accent);
             theme.set_accent_light(colors.light.accent);
             theme.set_on_accent_light(colors.light.on_accent);
+            let (dark, light) = (colors.dark.surfaces, colors.light.surfaces);
+            theme.set_background_dark(dark.background);
+            theme.set_rail_dark(dark.rail);
+            theme.set_surface_dark(dark.surface);
+            theme.set_surface_high_dark(dark.surface_high);
+            theme.set_surface_highest_dark(dark.surface_highest);
+            theme.set_surface_lowest_dark(dark.surface_lowest);
+            theme.set_outline_dark(dark.outline);
+            theme.set_background_light(light.background);
+            theme.set_rail_light(light.rail);
+            theme.set_surface_light(light.surface);
+            theme.set_surface_high_light(light.surface_high);
+            theme.set_surface_highest_light(light.surface_highest);
+            theme.set_surface_lowest_light(light.surface_lowest);
+            theme.set_outline_light(light.outline);
             let index = koon_i18n::Lang::ALL.iter().position(|l| *l == shared.lang.get()).unwrap_or(0);
             let index = i32::try_from(index).unwrap_or(0);
             let preferences = ui.global::<Preferences>();

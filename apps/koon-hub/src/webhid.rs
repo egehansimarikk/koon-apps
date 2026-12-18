@@ -1,8 +1,9 @@
 //! WebHID access for one device.
 //!
 //! * `koon-hub --webhid-access VVVV:PPPP` asks the user, in a small window,
-//!   whether this session may open the device. Kōon Browser starts it when a
-//!   website could not open a device for lack of permission.
+//!   whether this session may open the device, for a website that could not
+//!   open it for lack of permission. Nothing in this repository calls it:
+//!   it is run by hand or by whatever program wants to ask.
 //! * `koon-hub --webhid-apply VVVV:PPPP` (root, through `pkexec`) adds the
 //!   device's line to the udev rules and applies it.
 

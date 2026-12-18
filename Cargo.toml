@@ -13,12 +13,11 @@ members = [
     "apps/koon-capture",
     "apps/koon-clip",
     "apps/koon-wall",
-    "apps/koon-browser",
     "crates/koon-dist",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.89"
@@ -62,7 +61,6 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 tokio = { version = "1.54", features = ["process", "io-util", "rt-multi-thread", "macros", "time", "sync", "fs"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
-toml = "1"
 serde_json = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 thiserror = "2"
@@ -71,12 +69,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
-# koon-hub's Widevine installer: checks the download and unpacks it.
-sha2 = "0.10"
-flate2 = "1"
-# koon-browser only. Pinned exactly: the crate fixes the CEF headers it is
-# built against (see apps/koon-browser/cef.env for the CEF that is shipped).
-cef = "=158.0.0"
 
 [workspace.lints.rust]
 unused = { level = "warn", priority = -1 }
